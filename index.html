@@ -170,6 +170,72 @@
   </div>
 </main>
 
+<!-- ───────────────────── УГАДАЙ КОД — НАСТРОЙКА ───────────────────── -->
+<main id="code-home" class="screen" aria-label="Угадай код — настройка">
+  <header class="home-top">
+    <div class="home-top-left">
+      <button class="icon-btn" id="code-back-hub" aria-label="К списку игр"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <div class="brand">
+        <span class="brand-mark">🔢</span>
+        <div>
+          <h1 class="brand-title">Угадай&nbsp;код</h1>
+          <p class="brand-sub">Быки и коровы</p>
+        </div>
+      </div>
+    </div>
+  </header>
+  <div class="home-scroll">
+    <section class="block">
+      <h2 class="block-title">Режим</h2>
+      <div class="pill-row" id="code-mode-row"></div>
+      <p class="mode-desc" id="code-mode-desc"></p>
+    </section>
+    <section class="block">
+      <h2 class="block-title">Длина кода</h2>
+      <div class="pill-row" id="code-length-row"></div>
+    </section>
+    <section class="block">
+      <h2 class="block-title">Как играть</h2>
+      <p class="mode-desc">Загадан код из цифр 0–9 (цифры могут повторяться). Вводи варианты — после каждого видно: 🎯 сколько цифр стоят на своём месте и 🔢 сколько есть в коде, но на другом месте. Открой весь код за меньшее число попыток.</p>
+    </section>
+  </div>
+  <div class="home-cta">
+    <button class="start-btn" id="code-solo-btn"><span class="start-main">Играть одному</span><span class="start-sub" id="code-solo-sub"></span></button>
+    <button class="battle-btn" id="code-duel-btn">⚔️ Дуэль с другом</button>
+  </div>
+</main>
+
+<!-- ───────────────────── УГАДАЙ КОД — ЛОББИ ДУЭЛИ ───────────────────── -->
+<main id="code-lobby" class="screen" aria-label="Дуэль кодов">
+  <header class="game-top">
+    <button class="icon-btn" id="code-lobby-leave" aria-label="Выйти"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+    <div class="status-bars"><span class="chain-tag">Дуэль кодов ⚔️</span></div>
+    <span class="icon-btn" aria-hidden="true"></span>
+  </header>
+  <div class="code-scroll"><div id="code-lobby-body"></div></div>
+  <div class="dock code-dock" id="code-lobby-dock"></div>
+</main>
+
+<!-- ───────────────────── УГАДАЙ КОД — ИГРА ───────────────────── -->
+<main id="code-game" class="screen" aria-label="Угадай код">
+  <header class="game-top">
+    <button class="icon-btn" id="code-game-leave" aria-label="Выход"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+    <div class="status-bars" id="code-status"></div>
+    <span class="icon-btn" aria-hidden="true"></span>
+  </header>
+  <div class="code-scroll">
+    <div id="code-oppbar"></div>
+    <div id="code-history" class="code-history"></div>
+    <div id="code-history-empty" class="found-empty">Введи первый вариант ↓</div>
+  </div>
+  <div class="dock code-dock">
+    <div id="code-track" class="code-track"></div>
+    <div class="dock-actions" id="code-actions"></div>
+    <div class="code-input-row"><div id="code-cells" class="code-cells"></div></div>
+    <div id="code-numpad" class="numpad"></div>
+  </div>
+</main>
+
 <!-- корни для оверлеев -->
 <div id="sheet-root"></div>
 <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="false"></div>

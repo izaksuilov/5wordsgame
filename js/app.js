@@ -2,6 +2,8 @@
 import * as api from "./api.js";
 import * as fx from "./fx.js";
 import * as store from "./store.js";
+import * as code from "./code.js";
+import { showScreen } from "./nav.js";
 
 // ───────────────────────── утилиты ─────────────────────────
 const $ = (id) => document.getElementById(id);
@@ -75,6 +77,9 @@ async function boot() {
   // ссылка-приглашение ?room=КОД → сразу в «Слова на букву» и открыть вход
   const invite = new URLSearchParams(location.search).get("room");
   if (invite && meta.totalWords) { prefillCode = invite.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4); enterWordGame(); openJoinRoom(); return; }
+  // ссылка-приглашение ?duel=КОД → сразу в дуэль «Угадай код»
+  const duelInvite = new URLSearchParams(location.search).get("duel");
+  if (duelInvite) { code.openDuelInvite(duelInvite); return; }
   maybeResume();
 }
 
@@ -101,9 +106,8 @@ function maybeResume() {
 // Каталог игр. Пока активна одна — «Слова на букву». Остальные — заглушки
 // «скоро»: чтобы добавить новую игру, замените soon на обработчик в renderHub.
 const GAMES = [
-  { id: "slova",   em: "🔤", name: "Слова на букву", desc: "Придумывай слова на заданную букву. 7 режимов, подсказки и битва с друзьями по сети." },
-  { id: "hangman", em: "🪢", name: "Виселица",       desc: "Угадай слово по буквам, пока не кончились попытки.", soon: true },
-  { id: "anagram", em: "🔀", name: "Анаграммы",      desc: "Собери слова из перемешанных букв на скорость.", soon: true },
+  { id: "slova", em: "🔤", name: "Слова на букву", desc: "Придумывай слова на заданную букву. 7 режимов, подсказки и битва с друзьями по сети." },
+  { id: "code",  em: "🔢", name: "Угадай код",     desc: "Взломай числовой код по подсказкам «быки и коровы». Одному или дуэль 1×1 с другом." },
 ];
 
 function renderHub() {
@@ -114,7 +118,7 @@ function renderHub() {
        <span class="gc-main"><span class="gc-name">${esc(g.name)}</span><span class="gc-desc">${esc(g.desc)}</span></span>
        ${g.soon ? `<span class="gc-badge">Скоро</span>` : `<span class="gc-arrow" aria-hidden="true">▸</span>`}`);
     if (g.soon) card.disabled = true;
-    else card.onclick = () => { if (g.id === "slova") enterWordGame(); };
+    else card.onclick = () => { if (g.id === "slova") enterWordGame(); else if (g.id === "code") code.openCode(); };
     grid.append(card);
   }
 }
@@ -1146,7 +1150,6 @@ const BATTLE_MODES_SET = new Set(BATTLE_MODE_LIST.map((m) => m.id));
 const BATTLE_MODE_LABEL = Object.fromEntries(BATTLE_MODE_LIST.map((m) => [m.id, m.em + " " + m.name]));
 let roomsListTimer = null;
 const battleName = () => store.getName() || "";
-const showScreen = (id) => ["hub", "home", "game", "lobby"].forEach((s) => $(s).classList.toggle("is-active", s === id));
 
 const currentName = () => (($("b-name") && $("b-name").value) || battleName() || "").trim();
 const nameField = (val) => `<div class="set-group"><h3>Твоё имя</h3><input id="b-name" class="word-input bf" maxlength="20" placeholder="Имя" value="${esc(val != null ? val : battleName())}"></div>`;

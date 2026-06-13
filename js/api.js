@@ -33,3 +33,11 @@ export const roomStart = (p) => post("/api/room/start", p);
 export const roomFinish = (p) => post("/api/room/finish", p);
 export const roomSync = (p) => post("/api/room/sync", p);
 export const roomLeave = (p) => post("/api/room/leave", p);
+
+// «Угадай код» — дуэль 1×1
+export const duelCreate = (p) => post("/api/duel/create", p);
+export const duelJoin = (p) => post("/api/duel/join", p);
+export const duelSetCode = (p) => post("/api/duel/setcode", p);
+export const duelGuess = (p) => post("/api/duel/guess", p);
+export const duelSync = (p) => post("/api/duel/sync", p);
+export const duelLeave = (p) => post("/api/duel/leave", p);

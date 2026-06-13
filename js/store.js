@@ -34,6 +34,16 @@ export const saveSettings = (s) => write("settings", s);
 export const getName = () => read("name", "");
 export const saveName = (n) => write("name", String(n || "").slice(0, 20));
 
+// «Угадай код» — лучший результат по (режим, длина). Меньше = лучше
+// (для «на попытки» — число попыток, для «на время» — секунды).
+export const getCodeRecord = (mode, length) => read("codeRecords", {})[`${mode}|${length}`] || 0;
+export function setCodeRecord(mode, length, value) {
+  const all = read("codeRecords", {});
+  const k = `${mode}|${length}`;
+  if (!all[k] || value < all[k]) { all[k] = value; write("codeRecords", all); return true; }
+  return false;
+}
+
 // ---------- рекорды ----------
 const bestKey = (m, l, len) => `${m}|${l}|${len}`;
 export function getBest(mode, letter, length) {
