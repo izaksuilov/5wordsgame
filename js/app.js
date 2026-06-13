@@ -71,10 +71,10 @@ async function boot() {
   applyAppearance();
   wireStatic();
   await refreshMeta();
-  renderHome();
-  // ссылка-приглашение ?room=КОД → сразу открыть вход
+  renderHub();
+  // ссылка-приглашение ?room=КОД → сразу в «Слова на букву» и открыть вход
   const invite = new URLSearchParams(location.search).get("room");
-  if (invite && meta.totalWords) { prefillCode = invite.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4); openJoinRoom(); return; }
+  if (invite && meta.totalWords) { prefillCode = invite.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4); enterWordGame(); openJoinRoom(); return; }
   maybeResume();
 }
 
@@ -96,6 +96,31 @@ function maybeResume() {
     toast("Партия восстановлена", "ok", "↩️");
   }
 }
+
+// ───────────────────────── ИГРОТЕКА (выбор игры) ─────────────────────────
+// Каталог игр. Пока активна одна — «Слова на букву». Остальные — заглушки
+// «скоро»: чтобы добавить новую игру, замените soon на обработчик в renderHub.
+const GAMES = [
+  { id: "slova",   em: "🔤", name: "Слова на букву", desc: "Придумывай слова на заданную букву. 7 режимов, подсказки и битва с друзьями по сети." },
+  { id: "hangman", em: "🪢", name: "Виселица",       desc: "Угадай слово по буквам, пока не кончились попытки.", soon: true },
+  { id: "anagram", em: "🔀", name: "Анаграммы",      desc: "Собери слова из перемешанных букв на скорость.", soon: true },
+];
+
+function renderHub() {
+  const grid = $("games-grid"); grid.innerHTML = "";
+  for (const g of GAMES) {
+    const card = el("button", "game-card" + (g.soon ? " is-soon" : ""),
+      `<span class="gc-emoji">${g.em}</span>
+       <span class="gc-main"><span class="gc-name">${esc(g.name)}</span><span class="gc-desc">${esc(g.desc)}</span></span>
+       ${g.soon ? `<span class="gc-badge">Скоро</span>` : `<span class="gc-arrow" aria-hidden="true">▸</span>`}`);
+    if (g.soon) card.disabled = true;
+    else card.onclick = () => { if (g.id === "slova") enterWordGame(); };
+    grid.append(card);
+  }
+}
+
+function showHub() { showScreen("hub"); renderHub(); }
+function enterWordGame() { showScreen("home"); renderHome(); }
 
 // ───────────────────────── ДОМ ─────────────────────────
 function renderHome() {
@@ -178,7 +203,7 @@ function lettersForLength() {
 
 function renderLetterGrid() {
   const grid = $("letter-grid");
-  if (settings.letterSource !== "pick" || settings.mode === "daily") { grid.hidden = true; return; }
+  if (settings.letterSource !== "pick" || settings.mode === "daily") { grid.hidden = true; grid.innerHTML = ""; return; }
   grid.hidden = false; grid.innerHTML = "";
   const avail = lettersForLength();
   const counts = Object.values(avail);
@@ -200,6 +225,8 @@ const persist = () => store.saveSettings(settings);
 
 // ───────────────────────── статические обработчики ─────────────────────────
 function wireStatic() {
+  $("hub-settings").onclick = openSettings;
+  $("back-hub").onclick = showHub;
   $("open-settings").onclick = openSettings;
   $("open-settings-2").onclick = openSettings;
   $("open-achievements").onclick = openAchievements;
@@ -223,6 +250,7 @@ function wireStatic() {
 
   const input = $("word-input");
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submitWord(); } });
+  input.addEventListener("input", () => { if (settings.inputMode !== "in_app") renderCells(); });
   document.addEventListener("keydown", onPhysicalKey);
   document.addEventListener("pointerdown", () => fx.unlockAudio(), { once: true });
 }
@@ -233,7 +261,7 @@ function onPhysicalKey(e) {
   if (sheetOpen()) return;
   if (e.key === "Backspace") { e.preventDefault(); buffer = buffer.slice(0, -1); syncInput(); }
   else if (e.key === "Enter") { e.preventDefault(); submitWord(); }
-  else if (e.key.length === 1 && /\S/.test(e.key)) { buffer += e.key; syncInput(); }
+  else if (e.key.length === 1 && /\S/.test(e.key)) { if (buffer.length < maxLen()) { buffer += e.key; syncInput(); } }
 }
 
 // ───────────────────────── старт партии ─────────────────────────
@@ -293,9 +321,8 @@ function newRound(mode, r) {
 }
 
 function enterGame(resumed) {
-  $("home").classList.remove("is-active");
-  $("game").classList.add("is-active");
-  buffer = "";
+  showScreen("game");
+  clearInput();
   renderGame();
   buildKeyboard();
   if (game.mode === "time_attack") startTimer();
@@ -308,8 +335,7 @@ function leaveGame() {
   stopTimers();
   store.clearProgress();
   game = null;
-  $("game").classList.remove("is-active");
-  $("home").classList.add("is-active");
+  showScreen("home");
   renderHome();
 }
 
@@ -330,6 +356,8 @@ function renderGame() {
   $("leaderboard").hidden = !game.battle;
   if (game.battle) $("finish-btn").textContent = room && room.isHost ? "🏁 Завершить раунд" : "🚪 Выйти";
   else $("finish-btn").textContent = "🏁 Завершить";
+  $("word-input").maxLength = maxLen();
+  renderCells();
 }
 
 function renderStatus() {
@@ -426,7 +454,40 @@ function focusInput() {
   input.inputMode = settings.inputMode === "in_app" ? "none" : "text";
   try { input.focus({ preventScroll: true }); } catch { input.focus(); }
 }
-function syncInput() { $("word-input").value = buffer; }
+function syncInput() { $("word-input").value = buffer; renderCells(); }
+
+// ── поле-квадратики: число клеток = длине слова (для «любой» растёт по вводу) ──
+function currentValue() {
+  return settings.inputMode === "in_app" ? buffer : $("word-input").value;
+}
+function maxLen() {
+  if (game && game.length !== "any") return game.length;
+  const lens = (meta.lengths || []).map((l) => l.len);
+  return lens.length ? Math.max(...lens) : 8;
+}
+function cellCount(valLen) {
+  if (game && game.length !== "any") return game.length;
+  const lens = (meta.lengths || []).map((l) => l.len);
+  const min = lens.length ? Math.min(...lens) : 3;
+  const max = lens.length ? Math.max(...lens) : 8;
+  return Math.min(max, Math.max(min, valLen + 1));   // одна пустая активная клетка в хвосте
+}
+function renderCells() {
+  const wrap = $("cells");
+  if (!wrap || !game) return;
+  const chars = [...currentValue()];
+  const n = cellCount(chars.length);
+  if (wrap.children.length !== n) {
+    wrap.innerHTML = "";
+    for (let i = 0; i < n; i++) wrap.append(el("div", "cell"));
+  }
+  [...wrap.children].forEach((c, i) => {
+    const ch = chars[i] || "";
+    c.textContent = ch;
+    c.classList.toggle("filled", !!ch);
+    c.classList.toggle("active", i === chars.length && i < n);
+  });
+}
 
 function buildKeyboard() {
   const kbd = $("kbd");
@@ -443,7 +504,7 @@ function buildKeyboard() {
     const r = el("div", "kbd-row");
     chars.forEach((ch) => {
       const k = el("button", "key", esc(ch));
-      k.onclick = () => { buffer += ch; syncInput(); fx.sKey(); };
+      k.onclick = () => { if (buffer.length < maxLen()) { buffer += ch; syncInput(); fx.sKey(); } };
       r.append(k);
     });
     if (i === rows.length - 1) {
@@ -478,7 +539,7 @@ function readInput() {
   const raw = settings.inputMode === "in_app" ? buffer : $("word-input").value;
   return raw.trim();
 }
-function clearInput() { buffer = ""; $("word-input").value = ""; }
+function clearInput() { buffer = ""; $("word-input").value = ""; renderCells(); }
 
 // ───────────────────────── основной цикл ─────────────────────────
 async function submitWord() {
@@ -601,8 +662,8 @@ function addChip(word) {
   chip.scrollIntoView({ block: "nearest" });
   chip.addEventListener("animationend", () => chip.classList.remove("new"), { once: true });
 }
-function flashOk() { const i = $("word-input"); i.classList.add("flash-ok"); setTimeout(() => i.classList.remove("flash-ok"), 250); }
-function flashWrong() { const i = $("word-input"); i.classList.add("shake"); setTimeout(() => i.classList.remove("shake"), 400); }
+function flashOk() { const c = $("cells"); if (!c) return; c.classList.add("flash-ok"); setTimeout(() => c.classList.remove("flash-ok"), 250); }
+function flashWrong() { const c = $("cells"); if (!c) return; c.classList.add("shake"); setTimeout(() => c.classList.remove("shake"), 400); }
 function flashDuplicate(n) {
   const chips = [...$("found-grid").children];
   const idx = game.found.indexOf(n);
@@ -644,7 +705,7 @@ async function offerNextLetter() {
   const carriedChain = game.chainScore, carriedLetters = game.lettersCleared;
   game = newRound("marathon", r);
   game.chainScore = carriedChain; game.lettersCleared = carriedLetters;
-  buffer = "";
+  clearInput();
   renderGame(); buildKeyboard(); focusInput(); saveRound();
 }
 
@@ -1027,7 +1088,7 @@ function openSettings() {
       if (k === "strictness" && v !== wasStrict) { await refreshMeta(); if (!game) renderHome(); }
       if (k === "inputMode") {
         toast(v === "in_app" ? "Экранная клавиатура" : "Системная клавиатура", "", "⌨️");
-        if (game) { buildKeyboard(); focusInput(); }
+        if (game) { buffer = $("word-input").value; buildKeyboard(); focusInput(); renderCells(); }
       }
     } else if (tog) {
       const k = tog.dataset.toggle; settings[k] = !settings[k]; persist();
@@ -1085,7 +1146,7 @@ const BATTLE_MODES_SET = new Set(BATTLE_MODE_LIST.map((m) => m.id));
 const BATTLE_MODE_LABEL = Object.fromEntries(BATTLE_MODE_LIST.map((m) => [m.id, m.em + " " + m.name]));
 let roomsListTimer = null;
 const battleName = () => store.getName() || "";
-const showScreen = (id) => ["home", "game", "lobby"].forEach((s) => $(s).classList.toggle("is-active", s === id));
+const showScreen = (id) => ["hub", "home", "game", "lobby"].forEach((s) => $(s).classList.toggle("is-active", s === id));
 
 const currentName = () => (($("b-name") && $("b-name").value) || battleName() || "").trim();
 const nameField = (val) => `<div class="set-group"><h3>Твоё имя</h3><input id="b-name" class="word-input bf" maxlength="20" placeholder="Имя" value="${esc(val != null ? val : battleName())}"></div>`;
@@ -1295,7 +1356,7 @@ function startBattleRound(rs) {
   game.targetN = mode === "blitz" ? Math.min(10, rs.total) : 0;
   game.round = rs.round;
   game._scored = false;
-  buffer = "";
+  clearInput();
   showScreen("game");
   renderGame();
   buildKeyboard();
