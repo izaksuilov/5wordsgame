@@ -1,0 +1,14 @@
+# Render Blueprint — деплой игры «Слова на букву».
+# Как пользоваться — см. DEPLOY.md
+services:
+  - type: web
+    name: slova-na-bukvu
+    runtime: python
+    plan: free
+    region: frankfurt          # ближайший к РФ/Европе бесплатный регион
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    autoDeploy: true           # авто-деплой при пуше в main
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.4"

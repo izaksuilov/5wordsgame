@@ -1,0 +1,35 @@
+// Тонкая обёртка над HTTP API сервера. Сервер stateless — клиент передаёт
+// параметры партии и список найденных слов на каждый запрос.
+
+async function post(path, body) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(data.error || `HTTP ${res.status}`, res.status);
+  return data;
+}
+
+export class ApiError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
+}
+
+export const getMeta = (strict) =>
+  fetch("/api/meta" + (strict ? "?strict=1" : "")).then((r) => r.json());
+
+export const newGame = (p) => post("/api/new-game", p);
+export const validate = (p) => post("/api/validate", p);
+export const hint = (p) => post("/api/hint", p);
+export const reveal = (p) => post("/api/reveal", p);
+export const suggest = (word) => post("/api/suggest", { word });
+
+// Битва (комнаты)
+export const roomsList = () => fetch("/api/rooms").then((r) => r.json());
+export const roomCreate = (p) => post("/api/room/create", p);
+export const roomJoin = (p) => post("/api/room/join", p);
+export const roomStart = (p) => post("/api/room/start", p);
+export const roomFinish = (p) => post("/api/room/finish", p);
+export const roomSync = (p) => post("/api/room/sync", p);
+export const roomLeave = (p) => post("/api/room/leave", p);
