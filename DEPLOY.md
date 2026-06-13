@@ -28,6 +28,16 @@ git push -u origin main
 (локальный коммит уже сделан — останется только `push`.)
 
 ## Шаг 2. Создать сервис на Render
+> ⚠️ ВАЖНО: выбирай тип **Web Service**, а НЕ **Static Site**.
+> Static Site умеет только раздавать файлы — он не запускает `server.py`,
+> поэтому игра не работает (API `/api/...` отвечает 404, словарь не грузится,
+> а `words.txt` ещё и качается напрямую). Нужен именно Web Service.
+>
+> Если ты уже создал Static Site: открой его в дашборде → **Settings** →
+> внизу **Delete Service** (тип сервиса поменять нельзя), затем создай заново
+> как Web Service по инструкции ниже. Имя `fivewordsgame` освободится, и новый
+> Web Service займёт тот же адрес `fivewordsgame.onrender.com`.
+
 Вариант А — через Blueprint (проще, всё берётся из `render.yaml`):
 1. На Render нажми **New +** → **Blueprint**.
 2. Подключи свой GitHub и выбери репозиторий `slova-na-bukvu`.

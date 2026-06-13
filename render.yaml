@@ -2,7 +2,7 @@
 # Как пользоваться — см. DEPLOY.md
 services:
   - type: web
-    name: slova-na-bukvu
+    name: fivewordsgame      # = поддомен fivewordsgame.onrender.com
     runtime: python
     plan: free
     region: frankfurt          # ближайший к РФ/Европе бесплатный регион
