@@ -39,13 +39,32 @@ const MODE_DESC = {
 let timerId = null;
 function fmtTime(sec) { const m = Math.floor(sec / 60), s = Math.floor(sec % 60); return m ? `${m}:${String(s).padStart(2, "0")}` : `${s} с`; }
 function elapsed() { return cg && cg.startTime ? (Date.now() - cg.startTime) / 1000 : 0; }
+let _saveTick = 0;
 function startTimer() { stopTimer(); if (cg && cg.gmode === "speed") timerId = setInterval(tickTimer, 250); }
 function stopTimer() { if (timerId) { clearInterval(timerId); timerId = null; } }
-function tickTimer() { const e = $("code-timer"); if (e && cg && !cg.over) e.textContent = fmtTime(elapsed()); }
+function tickTimer() {
+  const e = $("code-timer"); if (e && cg && !cg.over) e.textContent = fmtTime(elapsed());
+  if (cg && cg.mode === "solo" && !cg.over && (++_saveTick % 8 === 0)) persistSolo();   // ~каждые 2с, чтобы reload не «отматывал» таймер
+}
 
 let cg = null;     // текущая партия: { mode, length, secret?, guesses[], attempts, over, hintUsed{}, reveals[] }
 let duel = null;   // дуэль: { code, pid, isHost, length, state }
 let pollId = null;
+
+// ── сохранение сессии (восстановление при перезагрузке) ──
+const DUEL_KEY = "slova:codeDuel";
+const SOLO_KEY = "slova:codeSolo";
+let duelListTimer = null;   // опрос списка открытых дуэлей, пока открыт лист
+function persistDuel() {
+  try { if (duel && duel.code) localStorage.setItem(DUEL_KEY, JSON.stringify({ code: duel.code, pid: duel.pid })); else localStorage.removeItem(DUEL_KEY); } catch { /* ignore */ }
+}
+function persistSolo() {
+  try {
+    if (cg && cg.mode === "solo" && !cg.over) localStorage.setItem(SOLO_KEY, JSON.stringify({ ...cg, savedElapsed: elapsed(), active: true }));
+    else localStorage.removeItem(SOLO_KEY);
+  } catch { /* ignore */ }
+}
+function clearSession() { try { localStorage.removeItem(DUEL_KEY); localStorage.removeItem(SOLO_KEY); } catch { /* ignore */ } }
 
 // ───────────────────────── логика быков/коров ─────────────────────────
 function scoreGuess(secret, guess) {
@@ -66,14 +85,43 @@ function randomSecret(len) {
 
 // ───────────────────────── вход / навигация ─────────────────────────
 export function openCode() {
-  stopPoll(); stopTimer(); leaveServerDuel(); duel = null; cg = null; pad = null;
+  stopPoll(); stopTimer(); leaveServerDuel(); clearSession(); duel = null; cg = null; pad = null;
   showScreen("code-home");
   renderCodeHome();
 }
 
+// Восстановление сессии при перезагрузке: возвращаем игрока в дуэль или одиночную партию.
+export async function resumeCode() {
+  let dv = null;
+  try { dv = JSON.parse(localStorage.getItem(DUEL_KEY) || "null"); } catch { /* ignore */ }
+  if (dv && dv.code && dv.pid) {
+    try {
+      const r = await api.duelSync({ code: dv.code, pid: dv.pid });
+      const d = r.duel;
+      if (d && d.players.some((p) => p.isYou)) {
+        duel = { code: dv.code, pid: dv.pid, isHost: d.hostPid === dv.pid, length: d.length, state: d };
+        if (d.finished) { enterDuelGame(d); }              // покажем результат
+        else if (d.started) { enterDuelGame(d); startPoll(); }
+        else { enterLobby(); }                              // лобби сам запускает опрос
+        return true;
+      }
+    } catch { /* дуэль мертва — продолжаем */ }
+    try { localStorage.removeItem(DUEL_KEY); } catch { /* ignore */ }
+  }
+  let sv = null;
+  try { sv = JSON.parse(localStorage.getItem(SOLO_KEY) || "null"); } catch { /* ignore */ }
+  if (sv && sv.active && !sv.over && sv.secret) {
+    cg = sv;
+    cg.startTime = Date.now() - (sv.savedElapsed || 0) * 1000;   // таймер продолжается, пауза за время простоя
+    showScreen("code-game"); renderCodeGame(); startTimer();
+    return true;
+  }
+  return false;
+}
+
 // ?duel=КОД — сразу открыть вход в дуэль
 export function openDuelInvite(codeStr) {
-  stopPoll(); duel = null; cg = null; pad = null;
+  stopPoll(); stopTimer(); leaveServerDuel(); clearSession(); duel = null; cg = null; pad = null;
   showScreen("code-home"); renderCodeHome();
   openDuelSheet((codeStr || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4));
 }
@@ -181,6 +229,7 @@ function startSolo() {
   showScreen("code-game");
   renderCodeGame();
   startTimer();
+  persistSolo();
 }
 
 function soloGuess(guess) {
@@ -193,21 +242,25 @@ function soloGuess(guess) {
     stopTimer();
     fx.sWin(); fx.vWin(); fx.confetti();
     cg.over = true; lockPad();
-    cg.timeSec = Math.round(elapsed());
-    const noHints = Object.keys(cg.hintUsed).length === 0;
-    const record = noHints && store.setCodeRecord(cg.gmode, cg.length, cg.gmode === "speed" ? cg.timeSec : cg.attempts);
+    cg.timeSec = Math.round(elapsed());                       // время уже включает штраф за подсказки
+    cg.finalAttempts = cg.attempts + (cg.hintPenAtt || 0);    // попытки + штраф
+    const recValue = cg.gmode === "speed" ? cg.timeSec : cg.finalAttempts;
+    const record = store.setCodeRecord(cg.gmode, cg.length, recValue);
     setTimeout(() => showSoloResult(record), 350);
   } else {
     if (bulls > 0) fx.sMilestone(Math.min(bulls - 1, 3)); else fx.sDup();
     fx.vCorrect();
   }
+  persistSolo();   // сохраняем партию (на победе over=true → запись удаляется)
 }
 
 function showSoloResult(record) {
   const hinted = Object.keys(cg.hintUsed).length > 0;
+  const penAtt = cg.hintPenAtt || 0;
+  const finAtt = cg.finalAttempts != null ? cg.finalAttempts : cg.attempts;
   const metric = cg.gmode === "speed"
     ? `Время: <b>${fmtTime(cg.timeSec)}</b> · попыток: <b>${cg.attempts}</b>`
-    : `Попыток: <b>${cg.attempts}</b>`;
+    : `Попыток: <b>${finAtt}</b>${penAtt ? ` (${cg.attempts} + ${penAtt} за подсказки)` : ""}`;
   sheet(`<h2>🎉 Код взломан!</h2>
     <p class="code-result-line">Код: <b class="code-secret">${esc(cg.secret)}</b></p>
     <p class="code-result-line">${metric}${record ? ' <span class="rec-badge">рекорд!</span>' : ""}${hinted ? " · с подсказками" : ""}</p>
@@ -223,10 +276,11 @@ function showSoloResult(record) {
 function openCodeHint() {
   if (!cg || cg.over || cg.mode !== "solo") return;
   const u = cg.hintUsed;
+  const costLbl = cg.gmode === "speed" ? "+10 с" : "+2 попытки";
   const opt = (id, em, title, sub) =>
-    `<button class="hint-opt" data-h="${id}" ${u[id] ? "disabled" : ""}><span class="ho-em">${em}</span><span class="ho-main"><b>${title}</b><small>${u[id] ? "уже использована" : sub}</small></span></button>`;
+    `<button class="hint-opt" data-h="${id}" ${u[id] ? "disabled" : ""}><span class="ho-em">${em}</span><span class="ho-main"><b>${title}</b><small>${u[id] ? "уже использована" : sub + " · " + costLbl}</small></span></button>`;
   const s = sheet(`<h2>Подсказка 💡</h2>
-    <p class="sheet-note">Подсказки не считаются рекордом.</p>
+    <p class="sheet-note">Каждая подсказка добавляет штраф к результату (${costLbl}).</p>
     <div class="hint-list">
       ${opt("digit", "🎯", "Открыть одну цифру", "показать цифру на случайной позиции")}
       ${opt("sum", "➕", "Сумма цифр", "узнать сумму всех цифр кода")}
@@ -238,6 +292,9 @@ function openCodeHint() {
 function doCodeHint(id) {
   if (cg.hintUsed[id]) return;
   cg.hintUsed[id] = true;
+  // штраф, чтобы у подсказки была реальная цена: время в «на время», попытки в «на попытки»
+  if (cg.gmode === "speed") cg.startTime -= 10000;
+  else cg.hintPenAtt = (cg.hintPenAtt || 0) + 2;
   if (id === "digit") {
     const taken = new Set(cg.reveals.map((r) => r.pos));
     const free = [...cg.secret].map((_, i) => i).filter((i) => !taken.has(i));
@@ -254,6 +311,7 @@ function doCodeHint(id) {
   fx.sTick();
   closeSheet();
   renderInfo();
+  persistSolo();   // подсказка влияет на рекорд — сохраняем сразу
 }
 
 // ───────────────────────── отрисовка игрового экрана ─────────────────────────
@@ -368,7 +426,8 @@ function openDuelSheet(prefill) {
     <div class="or-split"><span>или войти по коду</span></div>
     <div class="set-group"><input id="d-code" class="word-input bf bcode" maxlength="4" placeholder="КОД" value="${esc(prefill || "")}"></div>
     <button class="big-btn sec" id="d-join">Войти в дуэль</button>
-    <p class="sheet-note">Заходя по коду, ты играешь в режиме, который выбрал создатель.</p>`);
+    <p class="sheet-note">Заходя по коду или из списка, ты играешь в режиме, который выбрал создатель.</p>
+    <div class="set-group"><h3>Открытые дуэли</h3><div class="rooms-list" id="d-list"><div class="rooms-empty">Загрузка…</div></div></div>`);
   s.querySelectorAll("[data-dmode]").forEach((b) => b.onclick = () => {
     duelMode = b.dataset.dmode;
     s.querySelectorAll("[data-dmode]").forEach((x) => x.classList.toggle("is-active", x.dataset.dmode === duelMode));
@@ -376,6 +435,26 @@ function openDuelSheet(prefill) {
   });
   $("d-create").onclick = () => duelCreate();
   $("d-join").onclick = () => duelJoin(($("d-code").value || "").trim().toUpperCase());
+  refreshDuelList();
+  clearInterval(duelListTimer);
+  duelListTimer = setInterval(refreshDuelList, 2500);
+}
+
+async function refreshDuelList() {
+  const wrap = $("d-list"); if (!wrap) return;
+  let r;
+  try { r = await api.duelsList(); } catch { return; }
+  if (!$("d-list")) return;
+  const duels = r.duels || [];
+  if (!duels.length) { wrap.innerHTML = `<div class="rooms-empty">Пока нет открытых дуэлей — создай свою!</div>`; return; }
+  wrap.innerHTML = "";
+  duels.forEach((d) => {
+    const row = el("div", "room-row",
+      `<div class="rr-main"><b>${esc(d.host)}</b><small>${esc(MODE_LABEL[d.mode] || d.mode)} · ${d.length} цифр</small></div>
+       <div class="rr-side"><span class="rr-code">${esc(d.code)}</span></div>`);
+    row.onclick = () => duelJoin(d.code);
+    wrap.append(row);
+  });
 }
 
 function saveName() { const f = $("d-name"); if (f) store.saveName(f.value.trim()); }
@@ -386,6 +465,7 @@ async function duelCreate() {
   try { r = await api.duelCreate({ length: codeLen, name: name(), mode: duelMode }); }
   catch (e) { toast(e.message || "Не удалось создать", "err"); return; }
   duel = { code: r.code, pid: r.pid, isHost: true, length: r.duel.length, state: r.duel };
+  persistDuel();
   closeSheet();
   enterLobby();
 }
@@ -397,8 +477,9 @@ async function duelJoin(codeStr) {
   try { r = await api.duelJoin({ code: codeStr, name: name() }); }
   catch (e) { toast(e.message || "Не удалось войти", "err"); return; }
   duel = { code: r.code, pid: r.pid, isHost: false, length: r.duel.length, state: r.duel };
+  persistDuel();
   closeSheet();
-  if (r.duel.started) { enterDuelGame(r.duel); } else { enterLobby(); }
+  if (r.duel.started) { enterDuelGame(r.duel); startPoll(); } else { enterLobby(); }
 }
 
 function enterLobby() {
@@ -518,16 +599,19 @@ function renderOppBar(d) {
   const oppName = opp ? esc(opp.name) : "Соперник";
   const oppStat = !opp ? "вышел" : (opp.solved ? "взломал ✓" : `${opp.attempts} поп.`);
   const dot = opp && opp.online ? "on" : "off";
+  const decided = d.winnerPid != null;
   let banner = "";
-  if (!cg.over) {
-    if (d.mode === "turns") {
-      banner = me.solved
-        ? `<div class="turn-banner">✓ Готово. Ждём ход соперника…</div>`
-        : d.turn === duel.pid
-          ? `<div class="turn-banner you">✍️ Твой ход</div>`
-          : `<div class="turn-banner">⏳ Ход соперника…</div>`;
-    } else if (d.mode === "attempts" && me.solved) {
-      banner = `<div class="turn-banner">✓ Готово за ${me.attempts}. Ждём соперника…</div>`;
+  if (!cg.over && !d.finished) {
+    if (me.solved) {
+      // я взломал — жду, пока соперник доиграет
+      banner = `<div class="turn-banner you">✓ Готово за ${me.attempts}. Ждём соперника…</div>`;
+    } else if (decided) {
+      // соперник уже взломал — догоняй до конца
+      banner = `<div class="turn-banner">🏁 Соперник взломал! Доберись до кода (он: ${opp ? opp.attempts : "?"} поп.)</div>`;
+    } else if (d.mode === "turns") {
+      banner = d.turn === duel.pid
+        ? `<div class="turn-banner you">✍️ Твой ход</div>`
+        : `<div class="turn-banner">⏳ Ход соперника…</div>`;
     } else if (d.mode === "speed") {
       banner = `<div class="turn-banner">⏱️ <span id="code-timer">${fmtTime(elapsed())}</span></div>`;
     }
@@ -538,14 +622,16 @@ function renderOppBar(d) {
     </div>${banner}`;
 }
 
-// единая точка: обновить строку соперника и выставить блокировку ввода по режиму
+// единая точка: обновить строку соперника и выставить блокировку ввода по режиму.
+// После победы одного игрока второй продолжает (input открыт), решивший — заблокирован.
 function applyDuelMode(d) {
   renderOppBar(d);
   if (!pad) return;
   const me = d.players.find((p) => p.isYou) || {};
-  if (cg.over) pad.locked = true;
-  else if (d.mode === "turns") pad.locked = !!me.solved || d.turn !== duel.pid;
-  else if (d.mode === "attempts") pad.locked = !!me.solved;
+  const decided = d.winnerPid != null;
+  if (cg.over || d.finished || me.solved) pad.locked = true;     // я решил / партия окончена
+  else if (decided) pad.locked = false;                          // проигравший догоняет свободно
+  else if (d.mode === "turns") pad.locked = d.turn !== duel.pid; // очередь — пока победитель не ясен
   else pad.locked = false;
   if (pad.padEl) pad.padEl.classList.toggle("locked", pad.locked);
 }
@@ -555,23 +641,30 @@ function endDuel(d) {
   lockPad();
   stopPoll();
   stopTimer();
+  try { localStorage.removeItem(DUEL_KEY); } catch { /* ignore */ }   // партия окончена — не восстанавливаем
   const youWon = d.winnerPid === duel.pid;
-  if (youWon) { fx.sWin(); fx.vWin(); fx.confetti(); } else { fx.sStrike(); fx.vStrike(); }
+  const draw = !!d.draw;
+  duel = null;   // партия окончена — чтобы выход из результата не слал лишний leave
+  if (youWon) { fx.sWin(); fx.vWin(); fx.confetti(); } else if (draw) { fx.sMilestone(2); fx.vCorrect(); } else { fx.sStrike(); fx.vStrike(); }
   const me = d.players.find((p) => p.isYou) || {};
   const opp = d.players.find((p) => !p.isYou);
   const oppCode = opp && opp.secret ? opp.secret : null;
+  const myCode = me.secret || null;
   const oppName = opp ? esc(opp.name) : "Соперник";
   const myAtt = me.attempts || (cg ? cg.attempts : 0);
   const oppAtt = opp ? opp.attempts : 0;
+  const counts = `Ты — ${myAtt} ${declPop(myAtt)}, ${oppName} — ${oppAtt} ${declPop(oppAtt)}.`;
+  const header = draw ? "🤝 Ничья" : youWon ? "🏆 Победа!" : "😔 Поражение";
   let line;
-  if (opp && opp.left) line = `${oppName} вышел — победа за тобой!`;   // сюда доходит только оставшийся (победитель)
-  else if (d.mode === "speed") line = youWon ? `Ты взломал код первым!` : `${oppName} взломал быстрее.`;
-  else line = `Ты — ${myAtt} ${declPop(myAtt)}, ${oppName} — ${oppAtt} ${declPop(oppAtt)}.`;   // attempts + turns
+  if (opp && opp.left) line = youWon ? `${oppName} вышел — победа за тобой!` : `${oppName} взломал код и вышел.`;
+  else if (d.mode === "speed") line = (youWon ? "Ты взломал код первым! " : `${oppName} взломал первым. `) + counts;
+  else line = counts;   // attempts + turns (+ ничья)
   setTimeout(() => {
     if (!cg || !cg.over || !$("code-game").classList.contains("is-active")) return;  // ушли за эти 400мс
-    sheet(`<h2>${youWon ? "🏆 Победа!" : "😔 Поражение"}</h2>
+    sheet(`<h2>${header}</h2>
       <p class="code-result-line">${line}</p>
-      ${oppCode ? `<p class="code-result-line">Код соперника был: <b class="code-secret">${esc(oppCode)}</b></p>` : ""}
+      ${myCode ? `<p class="code-result-line">Твой код: <b class="code-secret">${esc(myCode)}</b></p>` : ""}
+      ${oppCode ? `<p class="code-result-line">Код соперника: <b class="code-secret">${esc(oppCode)}</b></p>` : ""}
       <div class="sheet-actions"><button class="big-btn" id="code-menu">В меню</button></div>`);
     $("code-menu").onclick = () => { closeSheet(); openCode(); };
   }, 400);
@@ -625,6 +718,7 @@ function leaveGame() {
   closeSheet();
   if (duel) { leaveServerDuel(); duel = null; }
   cg = null; pad = null;
+  clearSession();
   showScreen("code-home");
   renderCodeHome();
 }
@@ -640,10 +734,11 @@ function sheet(html) {
   return s;
 }
 function closeSheet() {
+  clearInterval(duelListTimer); duelListTimer = null;
   const root = $("sheet-root");
   [...root.children].forEach((c) => { c.classList.add("closing"); setTimeout(() => c.remove(), 300); });
 }
 function sheetOpen() { return $("sheet-root").children.length > 0; }
 
-// выходим из дуэли при закрытии вкладки
-window.addEventListener("pagehide", leaveServerDuel);
+// Закрытие вкладки НЕ выводит из дуэли намеренно — иначе перезагрузка теряла бы сессию.
+// Реальный уход обрабатывается оффлайн-детектом на сервере (_resolve_stall) и кнопкой «Выйти».

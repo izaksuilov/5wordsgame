@@ -74,12 +74,17 @@ async function boot() {
   wireStatic();
   await refreshMeta();
   renderHub();
+  flushLocalSuggestions();   // дотправить слова, сохранённые офлайн
   // ссылка-приглашение ?room=КОД → сразу в «Слова на букву» и открыть вход
   const invite = new URLSearchParams(location.search).get("room");
-  if (invite && meta.totalWords) { prefillCode = invite.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4); enterWordGame(); openJoinRoom(); return; }
+  if (invite && meta.totalWords) { store.clearProgress(); prefillCode = invite.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4); enterWordGame(); openJoinRoom(); return; }
   // ссылка-приглашение ?duel=КОД → сразу в дуэль «Угадай код»
   const duelInvite = new URLSearchParams(location.search).get("duel");
   if (duelInvite) { code.openDuelInvite(duelInvite); return; }
+  // переподключение к «Битве» после перезагрузки (приоритетнее одиночной партии)
+  if (await resumeRoom()) return;
+  // восстановление сессии «Угадай код» (дуэль/одиночная) после перезагрузки
+  if (await code.resumeCode()) return;
   maybeResume();
 }
 
@@ -549,6 +554,7 @@ function clearInput() { buffer = ""; $("word-input").value = ""; renderCells(); 
 async function submitWord() {
   if (!game || !game.active) return;
   if (game.battle && game.eliminated) return;  // выбыл в «Выживании»
+  if (game.battle && game.frozen) return;      // время вышло — ждём финиша от сервера
   const raw = readInput();
   if (!raw) return;
   fx.unlockAudio();
@@ -581,7 +587,10 @@ function onCorrect(word) {
   game.found.push(word);
   game.combo += 1;
   game.maxCombo = Math.max(game.maxCombo, game.combo);
-  const pts = MODES[game.mode].scoring ? wordPoints(word, game.combo) : 0;
+  // слово, открытое подсказкой «открыть слово», очков не приносит — иначе подсказка
+  // окупалась бы (длинное слово / комбо давали больше, чем её цена)
+  const wasHinted = game.hinted && game.hinted.includes(word);
+  const pts = (MODES[game.mode].scoring && !wasHinted) ? wordPoints(word, game.combo) : 0;
   game.earned += pts;
   game.total = Math.max(game.total, game.found.length);
 
@@ -603,6 +612,7 @@ function onCorrect(word) {
 
   // битва: своё условие завершения, без одиночного endRound
   if (game.battle) {
+    persistRoom();   // сохраняем прогресс раунда для переподключения
     const target = MODES[game.mode].blitz ? game.targetN : game.total;
     if (target > 0 && game.found.length >= target) {
       game.done = true; fx.sWin(); fx.vWin(); fx.confetti(90);
@@ -792,7 +802,7 @@ function openHint() {
   }).join("");
   openSheet(`<h2>Подсказка 💡</h2>
     <p class="sub">Очков в запасе: <b class="hint-avail">${free ? "∞" : avail}</b>. Подсказка списывает очки — без них её не взять.</p>
-    <div class="hint-out" id="hint-out">Выбери тип подсказки</div>
+    <div class="hint-out" id="hint-out">${(!free && avail === 0) ? "Сначала набери очки — подсказки покупаются за них" : "Выбери тип подсказки"}</div>
     <div class="sheet-actions">${rows}<button class="big-btn sec" id="h-close">Закрыть</button></div>`);
   const sheet = $("sheet-root").querySelector(".sheet");
   sheet.querySelectorAll("[data-hint]").forEach((b) => { b.onclick = () => doHint(b.dataset.hint, Number(b.dataset.cost)); });
@@ -932,7 +942,7 @@ function showResults(r) {
     : "";
 
   const dailyShare = g.mode === "daily" ? `<button class="big-btn sec" id="share-btn">📤 Поделиться результатом</button>` : "";
-  const missBtn = (!r.perfect && !g.revealedAll && !MODES[g.mode].blitz)
+  const missBtn = (!r.perfect && !g.revealedAll)
     ? `<button class="big-btn sec" id="show-missed">👁 Показать пропущенные</button>` : "";
 
   openSheet(`<h2>${title}</h2>
@@ -978,13 +988,41 @@ function renderMissed(words) {
 }
 
 async function submitSuggestions(words, btn) {
-  btn.disabled = true; btn.textContent = "Отправляю…";
-  let ok = 0;
+  if (btn) { btn.disabled = true; btn.textContent = "Отправляю…"; }
+  let added = 0, known = 0, dup = 0, failed = 0, bad = 0;
   for (const w of words) {
-    try { const r = await api.suggest(w); if (r.ok) ok++; } catch { store.addSuggestionLocal(w); }
+    try {
+      const r = await api.suggest(w);
+      if (r.ok) added++; else if (r.reason === "exists") known++; else dup++;
+    } catch (e) {
+      if (e && e.status >= 400 && e.status < 500) bad++;        // некорректное слово — отбрасываем
+      else { store.addSuggestionLocal(w); failed++; }           // нет связи — сохраним и дотправим позже
+    }
   }
-  btn.textContent = `✓ Добавлено в suggestions.txt: ${ok}`;
-  toast("Спасибо! Слова попадут в suggestions.txt", "ok", "📝");
+  const parts = [];
+  if (added) parts.push(`добавлено: ${added}`);
+  if (known) parts.push(`уже в словаре: ${known}`);
+  if (dup) parts.push(`уже предложено: ${dup}`);
+  if (bad) parts.push(`некорректно: ${bad}`);
+  if (failed) parts.push(`сохранено локально: ${failed}`);
+  if (btn) btn.textContent = parts.length ? "✓ " + parts.join(", ") : "Готово";
+  if (added) toast("Спасибо! Слова уйдут на проверку", "ok", "📝");
+  else if (failed) toast("Нет связи — сохранили локально, отправим позже", "warn");
+  else if (bad) toast("Некорректное слово", "warn");
+  else if (known || dup) toast("Эти слова уже известны", "", "ℹ️");
+  return { added, known, dup, failed, bad };
+}
+
+// при старте дотправляем слова, сохранённые офлайн (если связь появилась)
+async function flushLocalSuggestions() {
+  const pending = store.getSuggestionsLocal();
+  if (!pending.length || !meta.totalWords) return;
+  const left = [];
+  for (const w of pending) {
+    try { await api.suggest(w); }
+    catch (e) { if (!(e && e.status >= 400 && e.status < 500)) left.push(w); }   // 4xx — выбрасываем, не копим вечно
+  }
+  store.setSuggestionsLocal(left);
 }
 
 function shareDaily(score) {
@@ -1075,6 +1113,10 @@ function openSettings() {
       <div class="set-row"><div class="lbl">Время (На время)</div>${seg("timer", [[60, "60с"], [90, "90с"], [120, "120с"]])}</div>
       <div class="set-row"><div class="lbl">Жизни (Выживание)</div>${seg("lives", [[1, "1"], [3, "3"], [5, "5"]])}</div>
     </div>
+    <div class="set-group"><h3>Словарь</h3>
+      <p class="sheet-note">Знаешь слово, которого нет в игре? Предложи — добавим после проверки.</p>
+      <div class="suggest-row"><input id="sg-word" class="word-input bf" maxlength="40" placeholder="Слово…" autocomplete="off" autocapitalize="off"><button class="big-btn sec" id="sg-send">Предложить</button></div>
+    </div>
     <div class="sheet-actions"><button class="big-btn" id="set-done">Готово</button></div>`);
 
   const sheet = $("sheet-root").querySelector(".sheet");
@@ -1111,6 +1153,14 @@ function openSettings() {
     const t = e.target.closest(".toggle, .swatch");
     if (t) { e.preventDefault(); t.click(); }
   });
+  const sgBtn = $("sg-send");
+  if (sgBtn) sgBtn.onclick = async () => {
+    const inp = $("sg-word"); const w = (inp.value || "").trim();
+    if (!w) { toast("Введите слово", "warn"); return; }
+    await submitSuggestions([w], sgBtn);
+    inp.value = "";
+    setTimeout(() => { const b = $("sg-send"); if (b) { b.textContent = "Предложить"; b.disabled = false; } }, 2500);
+  };
   $("set-done").onclick = () => { closeSheet(); if (!game) renderHome(); };
 }
 
@@ -1268,6 +1318,7 @@ function enterLobby(rs) {
   $("lobby-code").textContent = rs.code;
   renderLobby(rs);
   startRoomPoll();
+  persistRoom();
 }
 
 function renderLobby(rs) {
@@ -1307,7 +1358,8 @@ async function pollRoom() {
   // прогресс шлём только во время раунда — иначе на экране итогов поллинг
   // переотправлял бы старый счёт и мешал сбросу при новом раунде
   if (room.phase === "battle" && game && game.battle) {
-    body.score = totalScore(); body.found = game.found.length; body.combo = game.combo; body.done = !!game.done;
+    body.round = game.round; body.score = totalScore(); body.found = game.found.length;
+    body.combo = game.combo; body.done = !!game.done; body.words = game.found;
   }
   let rs;
   try { rs = (await api.roomSync(body)).room; }
@@ -1366,6 +1418,7 @@ function startBattleRound(rs) {
   renderLeaderboard(rs);
   if (game.timer > 0) syncBattleTimer(rs);
   focusInput();
+  persistRoom();
 }
 
 function renderLeaderboard(rs) {
@@ -1397,6 +1450,7 @@ function startBattleTicker() {
   game._tick = setInterval(() => {
     if (!game || !game.battle) { clearInterval(game._tick); if (game) game._tick = null; return; }
     const rem = Math.max(0, (game.endsAt - performance.now()) / 1000);
+    if (rem <= 0 && !game.frozen) { game.frozen = true; pollRoom(); }  // время вышло — блокируем ввод и тянем финиш
     const num = $("tnum"), bar = $("tbar");
     if (num) { num.textContent = Math.ceil(rem) + "с"; num.classList.toggle("crit", rem <= 10); }
     if (bar) { bar.firstChild.style.width = Math.max(0, (rem / (game.baseTime || 1)) * 100) + "%"; bar.classList.toggle("crit", rem <= 10); }
@@ -1424,18 +1478,31 @@ function showStandings(rs) {
   const medals = ["🥇", "🥈", "🥉"];
   const denom = rs.mode === "blitz" ? Math.min(10, rs.total || 0) : rs.total;
   const doneText = (p) => p.done ? (rs.mode === "survival" ? " · выбыл" : " · собрал всё") : "";
+  const wordsChips = (p) => (p.words && p.words.length)
+    ? `<div class="stand-words">${p.words.map((w) => `<span class="chip">${esc(w)}</span>`).join("")}</div>` : "";
   const rows = rs.players.map((p, i) =>
-    `<div class="stand-row ${i === 0 ? "win" : ""}"><div class="stand-rank">${medals[i] || (i + 1)}</div>
-     <div class="stand-name">${esc(p.name)}${p.pid === room.pid ? " (ты)" : ""}<small>${p.found}${denom ? "/" + denom : ""} слов${doneText(p)}</small></div>
-     <div class="stand-score">${p.score}</div></div>`).join("");
+    `<div class="stand-item">
+       <div class="stand-row ${i === 0 ? "win" : ""}"><div class="stand-rank">${medals[i] || (i + 1)}</div>
+       <div class="stand-name">${esc(p.name)}${p.pid === room.pid ? " (ты)" : ""}<small>${p.found}${denom ? "/" + denom : ""} слов${doneText(p)}</small></div>
+       <div class="stand-score">${p.score}</div></div>${wordsChips(p)}</div>`).join("");
+  const lenLbl = rs.length === "any" ? "любая длина" : rs.length + " букв";
   openSheet(`<h2>${myRank === 1 ? "Победа! 🏆" : "Итоги раунда"}</h2>
-    <div class="result-line">Буква ${esc((rs.letter || game.letter || "").toUpperCase())} · раунд ${rs.round}${myRank ? ` · ты ${myRank}-й` : ""}</div>
+    <div class="result-line">Буква ${esc((rs.letter || game.letter || "").toUpperCase())} · ${lenLbl} · ${BATTLE_MODE_LABEL[rs.mode] || rs.mode} · раунд ${rs.round}${myRank ? ` · ты ${myRank}-й` : ""}</div>
     <div class="stand">${rows}</div>
+    <div id="missed-slot"></div>
     <div class="sheet-actions">
+      <button class="big-btn sec" id="b-reveal">👁 Показать все слова на букву</button>
       ${room.isHost ? '<button class="big-btn" id="b-again">🔄 Ещё раунд</button>' : '<div class="lobby-wait">Ждём следующий раунд от хоста…</div>'}
       <button class="big-btn sec" id="b-exit">🚪 Выйти из комнаты</button>
     </div>`);
   if (myRank === 1 && rs.players[0] && rs.players[0].score > 0) { fx.sWin(); fx.vWin(); fx.confetti(120); }
+  $("b-reveal").onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      const rr = await api.reveal({ letter: rs.letter, length: rs.length, found: [], strictness: rs.strict ? "strict" : "lenient" });
+      renderMissed(rr.missing); e.target.style.display = "none";
+    } catch { toast("Ошибка", "err"); e.target.disabled = false; }
+  };
   if ($("b-again")) $("b-again").onclick = async () => {
     try { const r = await api.roomStart({ code: room.code, pid: room.pid }); startBattleRound(r.room); }
     catch (e) { toast(e.message || "Ошибка", "err"); }
@@ -1456,10 +1523,62 @@ async function leaveRoom() {
   stopBattleTicker();
   const r = room;
   room = null; game = null;
+  store.clearRoom();
   closeSheet();
   showScreen("home");
   renderHome();
   if (r) { try { await api.roomLeave({ code: r.code, pid: r.pid }); } catch { /* ignore */ } }
+}
+
+// ── переподключение к комнате после перезагрузки ──
+function persistRoom() {
+  if (!room) { store.clearRoom(); return; }
+  // во время раунда сохраняем и сам прогресс (найденные слова/счёт), иначе reconnect
+  // обнулил бы счёт игрока на сервере при следующем пульсе
+  const snap = (game && game.battle) ? { ...game, _tick: null } : null;
+  store.saveRoom({ code: room.code, pid: room.pid, game: snap });
+}
+
+async function resumeRoom() {
+  const saved = store.loadRoom();
+  if (!saved || !saved.code || !saved.pid || !meta.totalWords) return false;
+  let rs;
+  try { rs = (await api.roomSync({ code: saved.code, pid: saved.pid })).room; }
+  catch { store.clearRoom(); return false; }
+  if (!rs || !rs.players.some((p) => p.pid === saved.pid)) { store.clearRoom(); return false; }
+  room = { code: saved.code, pid: saved.pid, isHost: rs.hostPid === saved.pid, phase: "lobby", lastRound: rs.round, fails: 0 };
+  enterWordGame();
+  if (rs.started && !rs.finished) {
+    if (saved.game && saved.game.round === rs.round) restoreBattleGame(saved.game, rs);
+    else startBattleRound(rs);
+    startRoomPoll();
+  } else if (rs.started && rs.finished) {
+    // раунд уже завершён — сразу показываем итоги
+    room.phase = "results"; room.lastRound = rs.round;
+    const mode = BATTLE_MODES_SET.has(rs.mode) ? rs.mode : "classic";
+    game = (saved.game && saved.game.round === rs.round) ? saved.game
+      : newRound(mode, { letter: rs.letter, length: rs.length, total: rs.total, seed: null });
+    game.active = false; game._tick = null; game.battle = true; game.round = rs.round;
+    showScreen("game");
+    renderGame(); renderLeaderboard(rs);
+    showStandings(rs);
+    startRoomPoll();
+  } else {
+    enterLobby(rs);   // лобби / не начатая игра — enterLobby сам запускает опрос
+  }
+  return true;
+}
+
+function restoreBattleGame(sg, rs) {
+  closeSheet();
+  stopTimers(); stopBattleTicker();
+  room.phase = "battle"; room.lastRound = rs.round;
+  game = sg;
+  game.active = true; game.battle = true; game._tick = null; game.frozen = false;
+  showScreen("game");
+  renderGame(); buildKeyboard(); renderLeaderboard(rs);
+  if (game.timer > 0) syncBattleTimer(rs);   // таймер пересчитываем по серверным часам
+  focusInput();
 }
 
 // старт

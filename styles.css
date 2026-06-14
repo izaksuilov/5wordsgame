@@ -485,11 +485,11 @@ input { font-family: inherit; }
 .lobby-cfg { color: var(--text-dim); font-size: .85rem; margin: 10px 0 4px; text-align: center; }
 .lobby-body .block-title { margin-top: 18px; }
 .lobby-players { display: flex; flex-direction: column; gap: 8px; }
-.lp { display: flex; align-items: center; gap: 10px; background: var(--surface); border-radius: 12px; padding: 12px 14px; border: 1.5px solid transparent; }
+.lp { display: flex; align-items: center; gap: 10px; background: var(--surface); border-radius: 12px; padding: 12px 14px; border: 1.5px solid transparent; min-width: 0; overflow-wrap: anywhere; }
 .lp.me { border-color: var(--accent); }
 .lp-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); flex: none; }
 .lp-dot.off { background: var(--text-faint); }
-.lp-name { flex: 1; font-weight: 600; }
+.lp-name { flex: 1; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lp-host { font-size: .68rem; color: var(--accent-2); font-weight: 800; letter-spacing: .04em; }
 .lobby-wait { text-align: center; color: var(--text-dim); padding: 14px; font-weight: 600; }
 .word-input.bf { width: 100%; height: 50px; }
@@ -498,12 +498,12 @@ input { font-family: inherit; }
 /* таблица лидеров в игре (горизонтальная лента) */
 .leaderboard { display: flex; gap: 8px; overflow-x: auto; padding: 2px 14px 8px; -webkit-overflow-scrolling: touch; scrollbar-width: none; flex: none; }
 .leaderboard::-webkit-scrollbar { display: none; }
-.lb { flex: none; min-width: 92px; background: var(--surface); border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 10px; }
+.lb { flex: none; min-width: 92px; max-width: 150px; background: var(--surface); border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 10px; }
 .lb.me { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
 .lb.lead { box-shadow: 0 0 0 2px var(--gold) inset; }
-.lb-top { display: flex; align-items: center; gap: 5px; }
+.lb-top { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .lb-rank { font-weight: 800; font-size: .78rem; color: var(--text-dim); }
-.lb-name { font-weight: 700; font-size: .82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lb-name { font-weight: 700; font-size: .82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .lb-score { font-weight: 800; font-size: 1.15rem; font-variant-numeric: tabular-nums; margin-top: 1px; }
 .lb-bar { height: 5px; border-radius: 99px; background: var(--surface-2); margin-top: 5px; overflow: hidden; }
 .lb-bar span { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width .4s; }
@@ -511,11 +511,13 @@ input { font-family: inherit; }
 .done-badge { color: var(--ok); font-weight: 800; }
 
 /* финальные итоги */
-.stand { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 16px; }
+.stand { display: flex; flex-direction: column; gap: 10px; margin: 10px 0 16px; }
+.stand-item { display: flex; flex-direction: column; gap: 6px; }
+.stand-words { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 4px 2px; }
 .stand-row { display: flex; align-items: center; gap: 12px; background: var(--surface-2); border-radius: 12px; padding: 12px 14px; }
 .stand-row.win { background: linear-gradient(90deg, color-mix(in srgb, var(--gold) 28%, var(--surface-2)), var(--surface-2)); }
 .stand-rank { font-size: 1.3rem; width: 30px; text-align: center; flex: none; }
-.stand-name { flex: 1; font-weight: 700; }
+.stand-name { flex: 1; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
 .stand-name small { display: block; color: var(--text-dim); font-weight: 400; font-size: .75rem; margin-top: 1px; }
 .stand-score { font-weight: 800; font-size: 1.25rem; color: var(--accent-2); font-variant-numeric: tabular-nums; }
 
@@ -572,7 +574,7 @@ input { font-family: inherit; }
 /* ====================================================================
    УГАДАЙ КОД (быки и коровы)
    ==================================================================== */
-.code-scroll { flex: 1; overflow-y: auto; padding: 10px 16px 14px; -webkit-overflow-scrolling: touch; }
+.code-scroll { flex: 1; overflow-y: auto; padding: 10px 16px 14px; -webkit-overflow-scrolling: touch; position: relative; }
 
 /* квадратики ввода кода — сжимаются под ширину экрана */
 .code-cells { display: flex; gap: 8px; justify-content: center; width: 100%; }
@@ -623,7 +625,7 @@ input { font-family: inherit; }
 
 /* строка соперника (дуэль) и открытые подсказкой цифры (одиночная) */
 .opp-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: var(--surface); border: 1.5px solid var(--line); border-radius: 12px; padding: 9px 14px; margin-bottom: 10px; font-size: .9rem; }
-.opp-side { display: flex; align-items: center; gap: 6px; }
+.opp-side { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .opp-side.mine { color: var(--text-dim); }
 .opp-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-faint); flex: none; }
 .opp-dot.on { background: var(--ok); }
@@ -670,6 +672,9 @@ input { font-family: inherit; }
 .ho-main small { color: var(--text-dim); font-weight: 500; font-size: .78rem; margin-top: 2px; }
 .or-split { text-align: center; color: var(--text-faint); font-size: .8rem; margin: 14px 0 10px; }
 .sheet-note { color: var(--text-dim); font-size: .88rem; line-height: 1.45; margin: 0 0 14px; }
+.suggest-row { display: flex; gap: 8px; align-items: stretch; }
+.suggest-row .word-input { flex: 1; width: auto; height: 48px; }
+.suggest-row .big-btn { width: auto; flex: none; padding: 0 16px; }
 .code-result-line { font-size: 1rem; margin: 8px 0; }
 .code-secret { font-size: 1.3rem; letter-spacing: .15em; color: var(--accent-2); }
 .rec-badge { background: var(--gold); color: #1a1d24; border-radius: 999px; padding: 2px 9px; font-size: .76rem; font-weight: 800; }

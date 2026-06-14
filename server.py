@@ -340,7 +340,7 @@ def handle_suggest(body):
     чтобы потом вручную просмотреть и перенести в основной словарь."""
     raw = str(body.get("word", "")).strip()
     n = normalize(raw, True)
-    if not n or "#" in raw or "\n" in raw or len(n) > 40:
+    if not n or "#" in raw or "\n" in raw or len(n) > 40 or not any(c.isalpha() for c in n):
         raise ApiError("Некорректное слово", 400)
     if n in get_index(True)["distinct"]:
         return {"ok": False, "reason": "exists", "word": n}
@@ -355,7 +355,7 @@ def handle_suggest(body):
         if n in existing:
             return {"ok": False, "reason": "already_suggested", "word": n}
         with open(SUGGEST_FILE, "a", encoding="utf-8") as f:
-            f.write(raw + "\n")
+            f.write(n + "\n")            # пишем нормализованную форму — единообразно со словарём
     return {"ok": True, "word": n}
 
 
@@ -367,6 +367,7 @@ _rooms = {}                 # code -> комната
 _rooms_lock = threading.Lock()
 ROOM_TTL = 3600             # удалять комнату без активности дольше часа
 PLAYER_ONLINE = 25          # игрок считается «онлайн», если синхронизировался недавно
+ROOM_STALE = 35             # игрок «отвалился»: давно не синхронизировался — не ждём его для финиша
 MAX_ROOMS = 200
 MAX_PLAYERS = 16
 _CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # без похожих 0/O, 1/I
@@ -404,7 +405,7 @@ def pick_random_letter(idx, length):
 def _new_player(name):
     t = time.time()
     return {"name": name, "score": 0, "found": 0, "combo": 0, "done": False,
-            "joinedAt": t, "lastSeen": t, "finishedAt": None}
+            "words": [], "joinedAt": t, "lastSeen": t, "finishedAt": None}
 
 
 def _cleanup_rooms():
@@ -421,6 +422,8 @@ def _public_room(room):
             "pid": pid, "name": p["name"], "score": p["score"], "found": p["found"],
             "combo": p["combo"], "done": p["done"], "online": (t - p["lastSeen"]) < PLAYER_ONLINE,
             "isHost": pid == room["hostPid"], "finishedAt": p["finishedAt"],
+            # слова игроков раскрываем только по окончании раунда — не подсматриваем по ходу
+            "words": p.get("words", []) if room["finished"] else [],
         })
     # ранжирование: больше очков -> больше слов -> кто раньше финишировал
     players.sort(key=lambda x: (-x["score"], -x["found"], x["finishedAt"] or 9e18))
@@ -473,7 +476,9 @@ def _refresh_finished(room):
         if target and any(p["found"] >= target for p in players):
             room["finished"] = True
     elif mode == "survival":
-        if players and all(p["done"] for p in players):
+        t = time.time()
+        live = [p for p in players if t - p["lastSeen"] < ROOM_STALE]
+        if live and all(p["done"] for p in live):
             room["finished"] = True
     else:  # classic / time_attack без таймера
         if room["total"] > 0 and any(p["found"] >= room["total"] for p in players):
@@ -544,6 +549,7 @@ def handle_room_start(body):
         for p in room["players"].values():
             p["score"] = p["found"] = p["combo"] = 0
             p["done"] = False
+            p["words"] = []
             p["finishedAt"] = None
         return {"room": _public_room(room)}
 
@@ -563,16 +569,30 @@ def handle_room_sync(body):
     with _rooms_lock:
         _cleanup_rooms()
         room = _get_room(body.get("code"))
+        t = time.time()
         p = room["players"].get(body.get("pid"))
         if p:
-            p["score"] = _int0(body.get("score"))
-            p["found"] = _int0(body.get("found"))
-            p["combo"] = _int0(body.get("combo"))
-            p["done"] = bool(body.get("done"))
-            p["lastSeen"] = time.time()
-            if p["done"] and p["finishedAt"] is None:
-                p["finishedAt"] = time.time()
-        room["lastActivity"] = time.time()
+            p["lastSeen"] = t
+            # прогресс принимаем, только если клиент явно прислал текущий раунд. «Пустой»
+            # пульс из лобби/итогов (без round) НЕ должен обнулять счёт игрока на сервере.
+            if "round" in body and _int0(body.get("round")) == room["round"]:
+                p["score"] = _int0(body.get("score"))
+                p["found"] = _int0(body.get("found"))
+                p["combo"] = _int0(body.get("combo"))
+                p["done"] = bool(body.get("done"))
+                words = body.get("words")
+                if isinstance(words, list):
+                    p["words"] = [w for w in words if isinstance(w, str)][:500]
+                if p["done"] and p["finishedAt"] is None:
+                    p["finishedAt"] = t
+        # хост давно офлайн — передаём роль активному игроку (иначе раунд не завершить)
+        host = room["players"].get(room["hostPid"])
+        if not host or (t - host["lastSeen"]) > ROOM_STALE:
+            live = sorted(((pl["lastSeen"], pid) for pid, pl in room["players"].items()
+                           if (t - pl["lastSeen"]) < ROOM_STALE), reverse=True)
+            if live:
+                room["hostPid"] = live[0][1]
+        room["lastActivity"] = t
         _refresh_finished(room)
         return {"room": _public_room(room)}
 
@@ -602,6 +622,7 @@ _duels_lock = threading.Lock()
 DUEL_TTL = 3600
 MAX_DUELS = 200
 DUEL_STALE = 45     # сек: решивший ждёт, а соперник давно офлайн — присуждаем победу решившему
+DUEL_IDLE = 90      # сек: соперник онлайн, но не делает ходов — тоже завершаем (не ждём вечно)
 _DIGITS = "0123456789"
 CODE_DUEL_MODES = {"speed", "attempts", "turns"}   # на время / на попытки / пошаговый
 
@@ -631,7 +652,7 @@ def _cleanup_duels():
 def _new_duelist(name):
     t = time.time()
     return {"name": name, "secret": None, "attempts": 0, "solved": False,
-            "solvedAt": None, "guesses": [], "joinedAt": t, "lastSeen": t}
+            "solvedAt": None, "guesses": [], "joinedAt": t, "lastSeen": t, "lastAction": t}
 
 
 def _get_duel(code):
@@ -662,24 +683,16 @@ def _finish_attempts(duel):
     ps = list(duel["players"].items())
     if len(ps) == 2 and all(p["solved"] for _, p in ps):
         duel["finished"] = True
-        win = min(ps, key=lambda kv: (kv[1]["attempts"], kv[1]["solvedAt"] or 9e18))
-        duel["winnerPid"] = win[0]
-
-
-def _finish_turns(duel):
-    """Пошаговый: при равных попытках и хотя бы одном решившем — победа за меньшее
-    число попыток (ничья — кто разгадал раньше). Соперник всегда доигрывает свой ход."""
-    solvers = [(pid, p) for pid, p in duel["players"].items() if p["solved"]]
-    if not solvers:
-        return
-    win = min(solvers, key=lambda kv: (kv[1]["attempts"], kv[1]["solvedAt"] or 9e18))
-    duel["finished"] = True
-    duel["winnerPid"] = win[0]
+        if ps[0][1]["attempts"] == ps[1][1]["attempts"]:
+            duel["draw"] = True            # одинаковое число попыток — ничья
+            duel["winnerPid"] = None
+        else:
+            duel["winnerPid"] = min(ps, key=lambda kv: kv[1]["attempts"])[0]
 
 
 def _resolve_stall(duel):
-    """Один игрок разгадал и ждёт, а соперник давно офлайн — присуждаем победу решившему,
-    чтобы партия не зависала навсегда (у дуэлей нет таймера/кнопки завершения, как у комнат)."""
+    """Один игрок разгадал и ждёт, а соперник давно офлайн — завершаем партию,
+    чтобы она не зависала навсегда (у дуэлей нет таймера/кнопки завершения, как у комнат)."""
     if not duel["started"] or duel["finished"]:
         return
     ps = list(duel["players"].items())
@@ -690,9 +703,14 @@ def _resolve_stall(duel):
         return
     t = time.time()
     for pid, p in ps:
-        if not p["solved"] and (t - p["lastSeen"]) > DUEL_STALE:
+        if p["solved"]:
+            continue
+        offline = (t - p["lastSeen"]) > DUEL_STALE
+        idle = (t - p.get("lastAction", p["lastSeen"])) > DUEL_IDLE   # онлайн, но не ходит
+        if offline or idle:
             duel["finished"] = True
-            duel["winnerPid"] = solvers[0]
+            if duel["winnerPid"] is None:        # если победитель уже был — сохраняем его
+                duel["winnerPid"] = solvers[0]
             return
 
 
@@ -713,6 +731,7 @@ def _public_duel(duel, viewer=None):
     return {
         "code": duel["code"], "length": duel["length"], "mode": duel["mode"],
         "started": duel["started"], "finished": duel["finished"], "winnerPid": duel["winnerPid"],
+        "draw": duel.get("draw", False),
         "turn": duel.get("turn"), "startedAt": duel.get("startedAt"), "now": t,
         "hostPid": duel["hostPid"], "players": players,
         "yourGuesses": you["guesses"] if you else [],
@@ -738,7 +757,7 @@ def handle_duel_create(body):
             "code": code, "length": length, "mode": mode, "hostPid": pid,
             "players": {pid: _new_duelist(name)},
             "started": False, "startedAt": None, "finished": False, "winnerPid": None,
-            "turn": None,
+            "draw": False, "turn": None,
             "createdAt": time.time(), "lastActivity": time.time(),
         }
         _duels[code] = duel
@@ -771,7 +790,7 @@ def handle_duel_setcode(body):
         if not _valid_secret(secret, duel["length"]):
             raise ApiError("Код должен состоять из %d цифр (0–9)" % duel["length"], 400)
         p["secret"] = secret
-        p["lastSeen"] = time.time()
+        p["lastSeen"] = p["lastAction"] = time.time()
         duel["lastActivity"] = time.time()
         _maybe_start_duel(duel)
         return {"duel": _public_duel(duel, pid)}
@@ -790,10 +809,12 @@ def handle_duel_guess(body):
         duel["lastActivity"] = time.time()
         if duel["finished"]:
             return {"finished": True, "duel": _public_duel(duel, pid)}
-        if duel["mode"] == "attempts" and p["solved"]:
-            # уже взломал — ждём соперника, лишние догадки не засчитываем
+        if p["solved"]:
+            # уже взломал свой код — ждём соперника, лишние догадки не засчитываем
             return {"solved": True, "duel": _public_duel(duel, pid)}
-        if duel["mode"] == "turns" and duel["turn"] != pid:
+        # очередь обязательна только пока победитель не определён (в пошаговом режиме);
+        # после того как кто-то выиграл, проигравший доигрывает свободно
+        if duel["mode"] == "turns" and duel["winnerPid"] is None and duel["turn"] != pid:
             raise ApiError("Сейчас ход соперника", 409)
         opid, opp = _opponent(duel, pid)
         if not opp or opp["secret"] is None:
@@ -803,22 +824,25 @@ def handle_duel_guess(body):
             raise ApiError("Нужно ввести %d цифр" % duel["length"], 400)
         bulls, cows = score_code(opp["secret"], guess)
         p["attempts"] += 1
+        p["lastAction"] = time.time()   # реальный ход — сбрасывает таймер простоя
         p["guesses"].append({"guess": guess, "bulls": bulls, "cows": cows})
         solved = bulls == duel["length"]
-        if solved and not p["solved"]:
+        if solved:
             p["solved"] = True
             p["solvedAt"] = time.time()
+        # Победитель определяется по режиму, но партия НЕ завершается для второго:
+        # проигравший доигрывает до конца, победитель ждёт. Конец — когда решили оба.
+        both = len(duel["players"]) == 2 and all(pl["solved"] for pl in duel["players"].values())
         if duel["mode"] == "attempts":
-            _finish_attempts(duel)              # финиш, когда решат оба → меньше попыток
-        elif duel["mode"] == "turns":
-            duel["turn"] = opid                 # ход переходит сопернику (в т.ч. уравнивающий)
-            # завершаем только когда у обоих равно попыток и кто-то уже разгадал —
-            # соперник получает свой уравнивающий ход, победа за меньшее число попыток
-            if p["attempts"] == opp["attempts"] and (p["solved"] or opp["solved"]):
-                _finish_turns(duel)
-        elif solved:                            # speed: первый решивший побеждает
-            duel["finished"] = True
-            duel["winnerPid"] = pid
+            if both:
+                _finish_attempts(duel)          # победа за меньшее число попыток
+        else:                                   # speed / turns: первый решивший — победитель
+            if solved and duel["winnerPid"] is None:
+                duel["winnerPid"] = pid
+            elif not solved and duel["mode"] == "turns" and duel["winnerPid"] is None:
+                duel["turn"] = opid             # очередь переходит — пока победитель не определён
+            if both:
+                duel["finished"] = True
         return {"bulls": bulls, "cows": cows, "solved": solved, "duel": _public_duel(duel, pid)}
 
 
@@ -841,11 +865,13 @@ def handle_duel_leave(body):
             pid = body.get("pid")
             others = [opid for opid in duel["players"] if opid != pid]
             if duel["started"] and not duel["finished"] and others:
-                # ушёл во время идущей дуэли — оставшийся побеждает. Запись ушедшего
-                # сохраняем (left=True), чтобы при finished раскрылся его код сопернику.
+                # ушёл во время идущей дуэли — партия завершается. Если победитель ещё не
+                # определён, побеждает оставшийся; если уже определён (он сдался) — победа
+                # остаётся за ним. Запись ушедшего храним (left=True) для раскрытия кода.
                 duel["players"][pid]["left"] = True
                 duel["finished"] = True
-                duel["winnerPid"] = others[0]
+                if duel["winnerPid"] is None:
+                    duel["winnerPid"] = others[0]
                 duel["lastActivity"] = time.time()
             else:
                 duel["players"].pop(pid, None)
@@ -856,6 +882,24 @@ def handle_duel_leave(body):
                         duel["hostPid"] = next(iter(duel["players"]))
                     duel["lastActivity"] = time.time()
     return {"ok": True}
+
+
+def build_duels_list():
+    """Открытые дуэли — ждут второго игрока, можно зайти без кода."""
+    t = time.time()
+    with _duels_lock:
+        _cleanup_duels()
+        out = []
+        for code, d in _duels.items():
+            if d["started"] or len(d["players"]) >= 2:
+                continue
+            host = d["players"].get(d["hostPid"], {})
+            out.append({
+                "code": code, "host": host.get("name", "—"), "mode": d["mode"],
+                "length": d["length"], "online": (t - host.get("lastSeen", 0)) < PLAYER_ONLINE,
+            })
+        out.sort(key=lambda r: (-r["online"], r["code"]))
+    return {"duels": out}
 
 
 POST_ROUTES = {
@@ -913,6 +957,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/rooms":
             self._json(build_rooms_list())
+            return
+        if parsed.path == "/api/duels":
+            self._json(build_duels_list())
             return
         self.serve_static(parsed.path)
 

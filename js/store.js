@@ -67,6 +67,11 @@ export const saveProgress = (p) => write("progress", p);
 export const loadProgress = () => read("progress", null);
 export const clearProgress = () => write("progress", null);
 
+// ---------- сессия «Битвы» (переподключение к комнате после перезагрузки) ----------
+export const saveRoom = (obj) => write("room", obj);
+export const loadRoom = () => read("room", null);
+export const clearRoom = () => write("room", null);
+
 // ---------- «Слово дня» ----------
 export const getDaily = (date) => read("daily", {})[date] || null;
 export function setDaily(date, data) {
@@ -135,3 +140,4 @@ export function addSuggestionLocal(word) {
   if (!list.includes(word)) { list.push(word); write("suggestions", list); }
 }
 export const getSuggestionsLocal = () => read("suggestions", []);
+export const setSuggestionsLocal = (list) => write("suggestions", list);

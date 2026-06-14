@@ -17,7 +17,10 @@ export class ApiError extends Error {
 }
 
 export const getMeta = (strict) =>
-  fetch("/api/meta" + (strict ? "?strict=1" : "")).then((r) => r.json());
+  fetch("/api/meta" + (strict ? "?strict=1" : "")).then((r) => {
+    if (!r.ok) throw new ApiError("HTTP " + r.status, r.status);
+    return r.json();
+  });
 
 export const newGame = (p) => post("/api/new-game", p);
 export const validate = (p) => post("/api/validate", p);
@@ -35,6 +38,7 @@ export const roomSync = (p) => post("/api/room/sync", p);
 export const roomLeave = (p) => post("/api/room/leave", p);
 
 // «Угадай код» — дуэль 1×1
+export const duelsList = () => fetch("/api/duels").then((r) => r.json());
 export const duelCreate = (p) => post("/api/duel/create", p);
 export const duelJoin = (p) => post("/api/duel/join", p);
 export const duelSetCode = (p) => post("/api/duel/setcode", p);
