@@ -3,6 +3,7 @@ import * as api from "./api.js";
 import * as fx from "./fx.js";
 import * as store from "./store.js";
 import * as code from "./code.js";
+import * as build from "./build.js";
 import { showScreen } from "./nav.js";
 
 // ───────────────────────── утилиты ─────────────────────────
@@ -81,10 +82,15 @@ async function boot() {
   // ссылка-приглашение ?duel=КОД → сразу в дуэль «Угадай код»
   const duelInvite = new URLSearchParams(location.search).get("duel");
   if (duelInvite) { code.openDuelInvite(duelInvite); return; }
+  // ссылка-приглашение ?build=КОД → сразу в «Составь слова»
+  const buildInvite = new URLSearchParams(location.search).get("build");
+  if (buildInvite) { build.openBuildInvite(buildInvite); return; }
   // переподключение к «Битве» после перезагрузки (приоритетнее одиночной партии)
   if (await resumeRoom()) return;
   // восстановление сессии «Угадай код» (дуэль/одиночная) после перезагрузки
   if (await code.resumeCode()) return;
+  // восстановление сессии «Составь слова» (совместная/одиночная)
+  if (await build.resumeBuild()) return;
   maybeResume();
 }
 
@@ -113,6 +119,7 @@ function maybeResume() {
 const GAMES = [
   { id: "slova", em: "🔤", name: "Слова на букву", desc: "Придумывай слова на заданную букву. 7 режимов, подсказки и битва с друзьями по сети." },
   { id: "code",  em: "🔢", name: "Угадай код",     desc: "Взломай числовой код по подсказкам «быки и коровы». Одному или дуэль 1×1 с другом." },
+  { id: "build", em: "🧩", name: "Составь слова",  desc: "Раскладывай выпадающие буквы по клеткам и собирай слова. Одному или вдвоём по сети." },
 ];
 
 function renderHub() {
@@ -123,7 +130,7 @@ function renderHub() {
        <span class="gc-main"><span class="gc-name">${esc(g.name)}</span><span class="gc-desc">${esc(g.desc)}</span></span>
        ${g.soon ? `<span class="gc-badge">Скоро</span>` : `<span class="gc-arrow" aria-hidden="true">▸</span>`}`);
     if (g.soon) card.disabled = true;
-    else card.onclick = () => { if (g.id === "slova") enterWordGame(); else if (g.id === "code") code.openCode(); };
+    else card.onclick = () => { if (g.id === "slova") enterWordGame(); else if (g.id === "code") code.openCode(); else if (g.id === "build") build.openBuild(); };
     grid.append(card);
   }
 }

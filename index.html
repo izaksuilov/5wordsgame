@@ -236,6 +236,68 @@
   </div>
 </main>
 
+<!-- ───────────────────── СОСТАВЬ СЛОВА — НАСТРОЙКА ───────────────────── -->
+<main id="build-home" class="screen" aria-label="Составь слова — настройка">
+  <header class="home-top">
+    <div class="home-top-left">
+      <button class="icon-btn" id="build-back-hub" aria-label="К списку игр"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <div class="brand">
+        <span class="brand-mark">🧩</span>
+        <div>
+          <h1 class="brand-title">Составь&nbsp;слова</h1>
+          <p class="brand-sub">Раскладывай буквы</p>
+        </div>
+      </div>
+    </div>
+  </header>
+  <div class="home-scroll">
+    <section class="block">
+      <h2 class="block-title">Сколько слов</h2>
+      <div class="pill-row" id="build-n-row"></div>
+    </section>
+    <section class="block">
+      <h2 class="block-title">Длина слова</h2>
+      <div class="pill-row" id="build-len-row"></div>
+    </section>
+    <section class="block">
+      <h2 class="block-title">Как играть</h2>
+      <p class="mode-desc">Выпадает случайная буква — поставь её в любую пустую клетку. Не подходит — «Пропустить». Заполнил слово — жми ✓, оно закрывается. Слова не проверяются по словарю: пиши любые, играем на честность. Собери все слова!</p>
+    </section>
+  </div>
+  <div class="home-cta">
+    <button class="start-btn" id="build-solo-btn"><span class="start-main">Играть одному</span><span class="start-sub" id="build-solo-sub"></span></button>
+    <button class="battle-btn" id="build-duel-btn">⚔️ Игра с другом</button>
+  </div>
+</main>
+
+<!-- ───────────────────── СОСТАВЬ СЛОВА — ЛОББИ ───────────────────── -->
+<main id="build-lobby" class="screen" aria-label="Составь слова — лобби">
+  <header class="game-top">
+    <button class="icon-btn" id="build-lobby-leave" aria-label="Выйти"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+    <div class="status-bars"><span class="chain-tag">Составь слова 🧩</span></div>
+    <span class="icon-btn" aria-hidden="true"></span>
+  </header>
+  <div class="code-scroll"><div id="build-lobby-body"></div></div>
+  <div class="dock code-dock" id="build-lobby-dock"></div>
+</main>
+
+<!-- ───────────────────── СОСТАВЬ СЛОВА — ИГРА ───────────────────── -->
+<main id="build-game" class="screen" aria-label="Составь слова">
+  <header class="game-top">
+    <button class="icon-btn" id="build-game-leave" aria-label="Выход"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+    <div class="status-bars" id="build-status"></div>
+    <span class="icon-btn" aria-hidden="true"></span>
+  </header>
+  <div class="code-scroll build-scroll">
+    <div id="build-oppbar"></div>
+    <div id="build-words" class="build-words"></div>
+  </div>
+  <div class="dock code-dock">
+    <div id="build-current" class="build-current"></div>
+    <div class="dock-actions" id="build-actions"></div>
+  </div>
+</main>
+
 <!-- корни для оверлеев -->
 <div id="sheet-root"></div>
 <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="false"></div>

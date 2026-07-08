@@ -44,6 +44,15 @@ export function setCodeRecord(mode, length, value) {
   return false;
 }
 
+// «Составь слова» — лучший результат по (число слов, длина). Больше = лучше (очки).
+export const getBuildRecord = (n, length) => read("buildRecords", {})[`${n}|${length}`] || 0;
+export function setBuildRecord(n, length, value) {
+  const all = read("buildRecords", {});
+  const k = `${n}|${length}`;
+  if (value > (all[k] || 0)) { all[k] = value; write("buildRecords", all); return true; }
+  return false;
+}
+
 // ---------- рекорды ----------
 const bestKey = (m, l, len) => `${m}|${l}|${len}`;
 export function getBest(mode, letter, length) {

@@ -4,9 +4,10 @@
 
 ## Что это
 
-Мобильная веб-игротека с двумя играми (русский интерфейс):
+Мобильная веб-игротека с тремя играми (русский интерфейс):
 - **«Слова на букву»** — выпадает буква, игрок вводит слова заданной длины. Режимы: classic / time_attack / survival / marathon / daily / blitz / zen + сетевая **«Битва»**.
 - **«Угадай код»** — «быки и коровы» (Mastermind) с числовым кодом длиной 3–6. Одиночная игра + **дуэль 1×1**. Режимы: speed (на время) / attempts (на попытки) / turns (пошаговый, только дуэль).
+- **«Составь слова»** — раскладываешь выпадающие буквы по клеткам и сам собираешь слова (1–10 слов, длина 3–5). **Слова не проверяются по словарю** — игра на честность. Одиночная + совместная **1×1**. Режимы (только совместно): speed / attempts / turns. У каждого игрока свой независимый поток случайных букв (веса `_BUILD_WEIGHTS` — упор на гласные, «а» чаще всего).
 
 Запускается локально, чтобы играть с телефонов по Wi-Fi; хостится бесплатно на Render.
 
@@ -22,20 +23,22 @@
 Клиент (`js/`):
 - `app.js` — «Слова на букву» + хаб «Игротека» + «Битва» (комнаты). Состояние партии в `game`, комнаты в `room`.
 - `code.js` — «Угадай код» (одиночная + дуэль). Состояние в `cg`, дуэль в `duel`.
-- `nav.js` — общий `showScreen(id)`; ровно один активный `.screen` за раз. Экраны: `hub, home, game, lobby, code-home, code-lobby, code-game`.
+- `build.js` — «Составь слова» (одиночная + совместная). Состояние партии в `bg`, серверная сессия в `net`.
+- `nav.js` — общий `showScreen(id)`; ровно один активный `.screen` за раз. Экраны: `hub, home, game, lobby, code-home, code-lobby, code-game, build-home, build-lobby, build-game`.
 - `api.js` — обёртки над `fetch` (`post()` бросает `ApiError` со `.status` при !ok).
-- `store.js` — всё в `localStorage` под префиксом `slova:` (settings, name, bests, progress, room, stats, daily, ach, codeRecords, codeLen, codeSmode, codeDuel, codeSolo, suggestions).
+- `store.js` — всё в `localStorage` под префиксом `slova:` (settings, name, bests, progress, room, stats, daily, ach, codeRecords, codeLen, codeSmode, codeDuel, codeSolo, buildRecords, buildN, buildLen, buildSolo, buildNet, suggestions).
 - `fx.js` — звук (WebAudio, без файлов), вибрация, конфетти, баннеры.
 
 Сервер (`server.py`):
 - Stateless для одиночной логики; словарь выводится из `words.txt` (алфавит/длины/клавиши/`pairs`), кэш по mtime, сворачивание ё↔е (lenient/strict).
-- **Единственное состояние** — игровые комнаты в памяти: `_rooms` («Битва») и `_duels` («дуэль кода»), под `_rooms_lock` / `_duels_lock`. Клиент короткими опросами (`/api/*/sync`) тянет состояние. TTL-очистка неактивных.
-- Маршруты: GET `/api/meta`, `/api/rooms`, `/api/duels`, статика; POST `/api/{new-game, validate, hint, reveal, suggest}`, `/api/room/{create,join,start,finish,sync,leave}`, `/api/duel/{create,join,setcode,guess,sync,leave}`.
+- **Единственное состояние** — игровые сессии в памяти: `_rooms` («Битва»), `_duels` («дуэль кода») и `_builds` («Составь слова»), под `_rooms_lock` / `_duels_lock` / `_builds_lock`. Клиент короткими опросами (`/api/*/sync`) тянет состояние. TTL-очистка неактивных.
+- Маршруты: GET `/api/meta`, `/api/rooms`, `/api/duels`, `/api/builds`, статика; POST `/api/{new-game, validate, hint, reveal, suggest}`, `/api/room/{create,join,start,finish,sync,leave}`, `/api/duel/{create,join,setcode,guess,sync,leave}`, `/api/build/{create,join,start,act,end,sync,leave}`.
 
 ## Инварианты (не ломать)
 
 - **Анти-чит:** `words.txt`, `suggestions.txt`, `server.py` НИКОГДА не отдаются как статика (`PRIVATE_FILES` + allowlist расширений `STATIC_TYPES`). Полный словарь уходит клиенту только через явный `/api/reveal`. Секреты дуэли хранятся только на сервере и раскрываются лишь после завершения партии.
-- **Переподключение:** сессии («Битва», дуэль, одиночные) сохраняются в `localStorage` и восстанавливаются на `boot()`. Меняя поток комнат/дуэлей, держи это рабочим (битву — `persistRoom`/`resumeRoom`; «Угадай код» — `persistDuel`/`resumeCode`).
+- **Переподключение:** сессии («Битва», дуэль, одиночные) сохраняются в `localStorage` и восстанавливаются на `boot()`. Меняя поток комнат/дуэлей, держи это рабочим (битву — `persistRoom`/`resumeRoom`; «Угадай код» — `persistDuel`/`resumeCode`; «Составь слова» — `persistSolo`/`persistNet`/`resumeBuild`).
+- **«Составь слова» анти-чит:** доска соперника (собранные слова) уходит клиенту только по завершении партии (`_public_build` открывает `board` лишь при `finished`) — до этого видны только счётчики. Очки считает сервер по общей формуле (та же на клиенте: слово = длина×10, +50 за все слова, −3 за пропуск).
 - **Русский язык** во всём UI и комментариях.
 - **words.txt:** одно слово в строке, `#` — комментарий, читается как `utf-8-sig`; сейчас длины только 3–6.
 

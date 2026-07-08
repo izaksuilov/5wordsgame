@@ -902,6 +902,417 @@ def build_duels_list():
     return {"duels": out}
 
 
+# --------------------------------------------------------------------------- #
+#  Игра «Составь слова» — раскладываешь выпадающие буквы по клеткам слов.
+#  Слова НЕ проверяются по словарю (игра на честность). Сервер раздаёт каждому
+#  игроку свой независимый поток случайных букв и решает исход. Доску соперника
+#  (собранные слова) раскрываем только по завершении партии.
+# --------------------------------------------------------------------------- #
+
+_builds = {}
+_builds_lock = threading.Lock()
+BUILD_TTL = 3600
+MAX_BUILDS = 200
+BUILD_STALE = 45      # сек: игрок собрал все слова и ждёт, а соперник давно офлайн — завершаем
+BUILD_IDLE = 120      # сек: соперник онлайн, но не ходит — тоже завершаем (не ждём вечно)
+BUILD_MODES = {"speed", "attempts", "turns"}   # на скорость / на попытки / пошаговый
+BUILD_MAX_WORDS = 10
+
+# Русские буквы с весами по частоте (без ё/ъ), с упором на гласные — особенно «а»,
+# — чтобы из выпадающих букв реально можно было собрать слова. Доля гласных ~45%.
+_BUILD_WEIGHTS = {
+    "а": 15, "о": 12, "е": 10, "и": 9, "у": 5, "я": 4, "ы": 3, "ю": 2, "э": 2,
+    "н": 8, "т": 7, "с": 6, "р": 6, "в": 5, "л": 5, "к": 4, "м": 4, "д": 4,
+    "п": 4, "б": 3, "г": 3, "з": 3, "й": 2, "ь": 2, "ч": 2, "х": 2, "ж": 2,
+    "ш": 2, "ц": 1, "щ": 1, "ф": 1,
+}
+_BUILD_POOL = "".join(ch * w for ch, w in _BUILD_WEIGHTS.items())
+
+
+def _coerce_build_n(v):
+    return max(1, min(BUILD_MAX_WORDS, _int0(v) or 4))
+
+
+def _coerce_build_len(v):
+    return max(3, min(5, _int0(v) or 4))
+
+
+def _rand_letter():
+    return random.choice(_BUILD_POOL)
+
+
+def _sanitize_board(raw, n, length):
+    """Приводим доску клиента к каноничному виду: n слов по length клеток.
+    Слова не валидируются — клетки лишь чистим (одна буква либо пусто), а «done»
+    засчитываем только для полностью заполненного слова."""
+    raw = raw if isinstance(raw, list) else []
+    board = []
+    for i in range(n):
+        w = raw[i] if i < len(raw) and isinstance(raw[i], dict) else {}
+        cin = w.get("cells") if isinstance(w.get("cells"), list) else []
+        cells = []
+        for j in range(length):
+            c = str(cin[j] if j < len(cin) else "").strip().lower()[:1]
+            cells.append(c if (len(c) == 1 and c.isalpha()) else "")
+        done = bool(w.get("done")) and all(cells)
+        board.append({"cells": cells, "done": done})
+    return board
+
+
+def _words_done(p):
+    return sum(1 for w in p["board"] if w["done"])
+
+
+def _recompute(build, p):
+    """Очки и признак «собрал все». Одна формула на клиенте и сервере:
+    закрытое слово = длина×10, бонус за все слова +50, штраф за пропуск −3."""
+    n, length = build["n"], build["len"]
+    done = _words_done(p)
+    all_done = done == n
+    base = done * length * 10 + (50 if all_done else 0)
+    p["score"] = max(0, base - p["skips"] * 3)
+    p["finishedAll"] = all_done
+    if all_done and p["finishedAt"] is None:
+        p["finishedAt"] = time.time()
+
+
+def _new_builder(name, n, length):
+    t = time.time()
+    return {"name": name,
+            "board": [{"cells": [""] * length, "done": False} for _ in range(n)],
+            "turns": 0, "placed": 0, "skips": 0, "score": 0,
+            "finishedAll": False, "finishedAt": None, "wantEnd": False,
+            "letter": None, "acted": False,
+            "joinedAt": t, "lastSeen": t, "lastAction": t}
+
+
+def _cleanup_builds():
+    t = time.time()
+    for code in [c for c, b in _builds.items() if t - b["lastActivity"] > BUILD_TTL]:
+        _builds.pop(code, None)
+
+
+def _get_build(code):
+    b = _builds.get(str(code or "").strip().upper())
+    if not b:
+        raise ApiError("Игра не найдена", 404)
+    return b
+
+
+def _build_opp(build, pid):
+    for opid, p in build["players"].items():
+        if opid != pid:
+            return p
+    return None
+
+
+def _start_build(build):
+    if build["started"]:
+        return
+    build["started"] = True
+    build["startedAt"] = time.time()
+    build["round"] = 0
+    for p in build["players"].values():
+        p["acted"] = False
+        p["letter"] = _rand_letter()
+        p["lastAction"] = time.time()
+
+
+def _advance_round(build):
+    """Пошаговый режим: когда все ещё играющие сходили — новый раунд и новые буквы."""
+    active = [p for p in build["players"].values() if not p["finishedAll"]]
+    if active and all(p["acted"] for p in active):
+        build["round"] += 1
+        for p in build["players"].values():
+            p["acted"] = False
+        for p in active:
+            p["letter"] = _rand_letter()
+
+
+def _finish_by_turns(build):
+    """Режим «на попытки»: победа за меньшее число ходов (при равенстве — ничья)."""
+    ps = list(build["players"].items())
+    build["finished"] = True
+    if len(ps) < 2:
+        build["winnerPid"] = ps[0][0] if ps else None
+        return
+    if ps[0][1]["turns"] == ps[1][1]["turns"]:
+        build["draw"] = True
+        build["winnerPid"] = None
+    else:
+        build["winnerPid"] = min(ps, key=lambda kv: kv[1]["turns"])[0]
+
+
+def _decide_by_progress(build):
+    """Досрочный финиш: победа за больше слов, потом за очки, потом за меньше ходов."""
+    ps = list(build["players"].items())
+    if len(ps) < 2:
+        build["winnerPid"] = ps[0][0] if ps else None
+        return
+    key = lambda kv: (_words_done(kv[1]), kv[1]["score"], -kv[1]["turns"])
+    ka, kb = key(ps[0]), key(ps[1])
+    if ka == kb:
+        build["draw"] = True
+        build["winnerPid"] = None
+    else:
+        build["winnerPid"] = ps[0][0] if ka > kb else ps[1][0]
+
+
+def _build_decide(build):
+    """Определяем победителя/финиш по режиму. Партия НЕ завершается, пока второй
+    может доиграть (кооп: победитель ждёт, проигравший добирает свои слова).
+    Финиш — когда собрали все оба, либо оба нажали «завершить»."""
+    players = list(build["players"].items())
+    if len(players) < 2:
+        return
+    both_done = all(p["finishedAll"] for _, p in players)
+    if build["mode"] == "attempts":
+        if both_done:
+            _finish_by_turns(build)
+    else:  # speed / turns — первый собравший все слова становится победителем
+        for pid, p in players:
+            if p["finishedAll"] and build["winnerPid"] is None:
+                build["winnerPid"] = pid
+        if both_done:
+            build["finished"] = True
+    if not build["finished"] and all(p["wantEnd"] for _, p in players):
+        build["finished"] = True
+        if build["winnerPid"] is None and not build["draw"]:
+            _decide_by_progress(build)
+
+
+def _resolve_build_stall(build):
+    """Один собрал все слова и ждёт, а соперник давно офлайн/не ходит — завершаем."""
+    if not build["started"] or build["finished"]:
+        return
+    ps = list(build["players"].items())
+    if len(ps) != 2:
+        return
+    finishers = [pid for pid, p in ps if p["finishedAll"]]
+    if len(finishers) != 1:
+        return
+    t = time.time()
+    for pid, p in ps:
+        if p["finishedAll"]:
+            continue
+        offline = (t - p["lastSeen"]) > BUILD_STALE
+        idle = (t - p.get("lastAction", p["lastSeen"])) > BUILD_IDLE
+        if offline or idle:
+            build["finished"] = True
+            if build["winnerPid"] is None:
+                build["winnerPid"] = finishers[0]
+            return
+
+
+def _public_build(build, viewer=None):
+    t = time.time()
+    finished = build["finished"]
+    players = []
+    for pid, p in build["players"].items():
+        players.append({
+            "pid": pid, "name": p["name"], "online": (t - p["lastSeen"]) < PLAYER_ONLINE,
+            "isHost": pid == build["hostPid"], "isYou": pid == viewer,
+            "turns": p["turns"], "placed": p["placed"], "skips": p["skips"],
+            "score": p["score"], "wordsDone": _words_done(p),
+            "finishedAll": p["finishedAll"], "wantEnd": p["wantEnd"],
+            "left": bool(p.get("left")),
+            # доску (собранные слова) соперника раскрываем только по завершении
+            "board": p["board"] if (finished or pid == viewer) else None,
+        })
+    you = build["players"].get(viewer)
+    letter, your_acted = None, False
+    if you and build["started"] and not finished and not you["finishedAll"]:
+        letter = you.get("letter")
+        if build["mode"] == "turns":
+            your_acted = you["acted"]
+    return {
+        "code": build["code"], "n": build["n"], "len": build["len"], "mode": build["mode"],
+        "started": build["started"], "finished": finished,
+        "winnerPid": build["winnerPid"], "draw": build.get("draw", False),
+        "startedAt": build.get("startedAt"), "now": t, "round": build["round"],
+        "hostPid": build["hostPid"], "players": players,
+        "yourLetter": letter, "yourActed": your_acted,
+    }
+
+
+def handle_build_create(body):
+    n = _coerce_build_n(body.get("n", 4))
+    length = _coerce_build_len(body.get("len", 4))
+    name = clean_name(body.get("name"))
+    mode = body.get("mode", "speed")
+    if mode not in BUILD_MODES:
+        mode = "speed"
+    with _builds_lock:
+        _cleanup_builds()
+        if len(_builds) >= MAX_BUILDS:
+            raise ApiError("Слишком много активных игр", 409)
+        code = _gen_code()
+        while code in _builds:
+            code = _gen_code()
+        pid = _gen_pid()
+        build = {
+            "code": code, "n": n, "len": length, "mode": mode, "hostPid": pid,
+            "players": {pid: _new_builder(name, n, length)},
+            "started": False, "startedAt": None, "finished": False,
+            "winnerPid": None, "draw": False, "turn": None,
+            "round": 0,
+            "createdAt": time.time(), "lastActivity": time.time(),
+        }
+        _builds[code] = build
+        return {"code": code, "pid": pid, "build": _public_build(build, pid)}
+
+
+def handle_build_join(body):
+    name = clean_name(body.get("name"))
+    with _builds_lock:
+        _cleanup_builds()
+        build = _get_build(body.get("code"))
+        if build["started"]:
+            raise ApiError("Игра уже началась", 409)
+        if len(build["players"]) >= 2:
+            raise ApiError("В игре уже двое игроков", 409)
+        pid = _gen_pid()
+        build["players"][pid] = _new_builder(name, build["n"], build["len"])
+        build["lastActivity"] = time.time()
+        return {"code": build["code"], "pid": pid, "build": _public_build(build, pid)}
+
+
+def handle_build_start(body):
+    with _builds_lock:
+        build = _get_build(body.get("code"))
+        pid = body.get("pid")
+        if pid != build["hostPid"]:
+            raise ApiError("Начать может только создатель", 403)
+        if len(build["players"]) < 2:
+            raise ApiError("Ждём второго игрока", 409)
+        _start_build(build)
+        build["lastActivity"] = time.time()
+        return {"build": _public_build(build, pid)}
+
+
+def handle_build_act(body):
+    with _builds_lock:
+        build = _get_build(body.get("code"))
+        pid = body.get("pid")
+        p = build["players"].get(pid)
+        if not p:
+            raise ApiError("Игрок не в игре", 403)
+        p["lastSeen"] = time.time()
+        build["lastActivity"] = time.time()
+        if not build["started"]:
+            raise ApiError("Игра ещё не началась", 409)
+        if build["finished"] or p["finishedAll"]:
+            return {"build": _public_build(build, pid)}
+        act = body.get("act")
+        if act not in ("place", "skip", "board"):
+            raise ApiError("Неизвестное действие", 400)
+        opp = _build_opp(build, pid)
+        opp_done = bool(opp and opp["finishedAll"])
+        # ход, тратящий букву (place/skip): в пошаговом режиме — по одному на общий
+        # раунд, ждём друг друга. «board» — правка доски (закрыл слово / очистил
+        # клетку): буква не тратится, очередь не проверяется.
+        if act in ("place", "skip") and build["mode"] == "turns" and not opp_done and p["acted"]:
+            raise ApiError("Ждём хода соперника", 409)
+        # доску обновляем только если клиент прислал корректный список — иначе
+        # сохраняем прежнюю (как в handle_room_sync), чтобы кривой запрос не стёр прогресс
+        raw_board = body.get("board")
+        if isinstance(raw_board, list):
+            p["board"] = _sanitize_board(raw_board, build["n"], build["len"])
+        p["lastAction"] = time.time()
+        if act == "place":
+            p["placed"] += 1
+        if act in ("place", "skip"):
+            p["turns"] += 1
+            if act == "skip":
+                p["skips"] += 1
+            if build["mode"] == "turns" and not opp_done:
+                p["letter"] = None       # буква истрачена — ждём соперника, новую дадим в новом раунде
+                p["acted"] = True
+                _advance_round(build)
+            else:
+                p["letter"] = _rand_letter()   # свой независимый поток букв
+        _recompute(build, p)
+        _build_decide(build)
+        return {"build": _public_build(build, pid)}
+
+
+def handle_build_end(body):
+    """Кнопка досрочного завершения. Партия закрывается, когда оба нажали (или
+    если игрок остался один)."""
+    with _builds_lock:
+        build = _get_build(body.get("code"))
+        pid = body.get("pid")
+        p = build["players"].get(pid)
+        if not p:
+            raise ApiError("Игрок не в игре", 403)
+        p["lastSeen"] = time.time()
+        build["lastActivity"] = time.time()
+        if build["started"] and not build["finished"]:
+            p["wantEnd"] = True
+            if len(build["players"]) < 2:
+                build["finished"] = True
+                _decide_by_progress(build)
+            else:
+                _build_decide(build)
+        return {"build": _public_build(build, pid)}
+
+
+def handle_build_sync(body):
+    with _builds_lock:
+        _cleanup_builds()
+        build = _get_build(body.get("code"))
+        p = build["players"].get(body.get("pid"))
+        if p:
+            p["lastSeen"] = time.time()
+        build["lastActivity"] = time.time()
+        _resolve_build_stall(build)
+        return {"build": _public_build(build, body.get("pid"))}
+
+
+def handle_build_leave(body):
+    with _builds_lock:
+        build = _builds.get(str(body.get("code") or "").strip().upper())
+        if build and body.get("pid") in build["players"]:
+            pid = body.get("pid")
+            others = [opid for opid in build["players"] if opid != pid]
+            if build["started"] and not build["finished"] and others:
+                # ушёл во время партии — она завершается; оставшийся побеждает,
+                # если победитель ещё не определён. Запись ушедшего храним (left=True).
+                build["players"][pid]["left"] = True
+                build["finished"] = True
+                if build["winnerPid"] is None:
+                    build["winnerPid"] = others[0]
+                build["lastActivity"] = time.time()
+            else:
+                build["players"].pop(pid, None)
+                if not build["players"]:
+                    _builds.pop(build["code"], None)
+                else:
+                    if pid == build["hostPid"]:
+                        build["hostPid"] = next(iter(build["players"]))
+                    build["lastActivity"] = time.time()
+    return {"ok": True}
+
+
+def build_builds_list():
+    """Открытые игры «Составь слова» — ждут второго игрока, можно зайти без кода."""
+    t = time.time()
+    with _builds_lock:
+        _cleanup_builds()
+        out = []
+        for code, b in _builds.items():
+            if b["started"] or len(b["players"]) >= 2:
+                continue
+            host = b["players"].get(b["hostPid"], {})
+            out.append({
+                "code": code, "host": host.get("name", "—"), "mode": b["mode"],
+                "n": b["n"], "len": b["len"],
+                "online": (t - host.get("lastSeen", 0)) < PLAYER_ONLINE,
+            })
+        out.sort(key=lambda r: (-r["online"], r["code"]))
+    return {"builds": out}
+
+
 POST_ROUTES = {
     "/api/new-game": handle_new_game,
     "/api/validate": handle_validate,
@@ -920,6 +1331,13 @@ POST_ROUTES = {
     "/api/duel/guess": handle_duel_guess,
     "/api/duel/sync": handle_duel_sync,
     "/api/duel/leave": handle_duel_leave,
+    "/api/build/create": handle_build_create,
+    "/api/build/join": handle_build_join,
+    "/api/build/start": handle_build_start,
+    "/api/build/act": handle_build_act,
+    "/api/build/end": handle_build_end,
+    "/api/build/sync": handle_build_sync,
+    "/api/build/leave": handle_build_leave,
 }
 
 
@@ -960,6 +1378,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/duels":
             self._json(build_duels_list())
+            return
+        if parsed.path == "/api/builds":
+            self._json(build_builds_list())
             return
         self.serve_static(parsed.path)
 

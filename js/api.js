@@ -45,3 +45,13 @@ export const duelSetCode = (p) => post("/api/duel/setcode", p);
 export const duelGuess = (p) => post("/api/duel/guess", p);
 export const duelSync = (p) => post("/api/duel/sync", p);
 export const duelLeave = (p) => post("/api/duel/leave", p);
+
+// «Составь слова» — совместная игра 1×1
+export const buildsList = () => fetch("/api/builds").then((r) => r.json());
+export const buildCreate = (p) => post("/api/build/create", p);
+export const buildJoin = (p) => post("/api/build/join", p);
+export const buildStart = (p) => post("/api/build/start", p);
+export const buildAct = (p) => post("/api/build/act", p);
+export const buildEnd = (p) => post("/api/build/end", p);
+export const buildSync = (p) => post("/api/build/sync", p);
+export const buildLeave = (p) => post("/api/build/leave", p);
